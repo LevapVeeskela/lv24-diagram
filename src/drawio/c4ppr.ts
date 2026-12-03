@@ -22,6 +22,7 @@ import { contrastRatio } from "./render-quality.js";
 import type { ExternalPlacement } from "./elk-placement.js";
 import { hierarchyPlacement, type HierarchyOptions } from "./hierarchy-placement.js";
 import { negotiateRoutes, type RouteEntry } from "./route-negotiation.js";
+import { routeWithLabels } from "./joint-routing.js";
 import { reservePorts } from "./port-reservation.js";
 import { allocateLabels } from "./global-labels.js";
 import { orderBoundaries } from "./graph-order.js";
@@ -308,6 +309,7 @@ interface LayoutVariant {
   reservePorts?:boolean;
   channels?:boolean;
   association?:boolean;
+  joint?:boolean;
 }
 export interface C4LayoutCandidate {
   xml: string;
@@ -342,7 +344,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   }
   emitLanes(model,plan, lines);
   emitNodes(model, plan, lines);
-  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false);
+  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false,variant.joint??false);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
@@ -371,7 +373,9 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
     {name:"corporate-reserved",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,reservePorts:true},
     {name:"corporate-reserved-wide",hierarchy:{aspect:1.8,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,reservePorts:true},
     {name:"corporate-channels",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,channels:true},
-    {name:"corporate-associated",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,association:true}
+    {name:"corporate-associated",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,association:true},
+    {name:"corporate-joint",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true},
+    {name:"corporate-joint-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true}
   ]:[BASE_VARIANT];
   if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
     variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
@@ -702,7 +706,7 @@ export function validateModel(model: C4PprModel): void {
     throw new C4PprError("model.nodes and model.edges must be arrays");
   }
   if(model.layout!==undefined&&!["columns","adaptive","optimized","corporate"].includes(model.layout))throw new C4PprError("unknown layout profile");
-  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>12))throw new C4PprError("layoutBudget must be 1–12");
+  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>14))throw new C4PprError("layoutBudget must be 1–14");
   const ids = new Set<string>();
   for (const node of model.nodes) {
     if (typeof node.id !== "string" || node.id === "") {
@@ -884,7 +888,7 @@ export function relationshipLayerKey(edge:C4Edge):number{
 function relationshipLayerName(key:number):string{
   return [key&1?"ACL":"",key&2?"FLOW":"",key&4?"Changes":""].filter(Boolean).join(" + ")||"Other relationships";
 }
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false): LayoutMetrics {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false,joint=false): LayoutMetrics {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=nodeDimensions(model,cell.node);
@@ -939,34 +943,6 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
     const e=model.edges[index]!;
     return {index,from:e.from,to:e.to,source:terminal(e.from,e.to),target:terminal(e.to,e.from)};
   })):undefined;
-  const routes=new Map<number,RouteEntry>();
-  const routeOne=(index:number,others:Point[][],disjoint:boolean):RouteEntry|undefined=>{
-
-    const edge=model.edges[index]!;
-    const source=terminal(edge.from,edge.to), target=edge.from===edge.to?source:terminal(edge.to,edge.from);
-    const route=routeOrthogonal(source,target,obstacles,others,crossingPenalty,disjoint,reservations?.get(index),channels);
-    if(!route)return undefined;
-    const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
-      {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];
-    for (let i=1;i<path.length;i++) {
-      if (obstacles.some(rect => segmentHitsRect(path[i-1]!,path[i]!,rect))) {
-        return undefined;
-      }
-    }
-    return {route,path};
-  };
-  for(const index of indices){
-    const entry=routeOne(index,used,avoidShared);
-    if(!entry)throw new C4PprError("cannot route edge #"+index+" without crossing a node");
-    used.push(entry.path);routes.set(index,entry);
-  }
-  // Bound the optional expensive search; large graphs retain the existing
-  // deterministic route order. Never relax obstacle clearance.
-  const global=negotiate&&model.edges.length<=80;
-  if(global){
-    negotiateRoutes(routes,routeOne);
-    used.splice(0,used.length,...[...routes.values()].map(r=>r.path));
-  }
   const labelObstacles = [...obstacles,{x:plan.legendX,y:TOP_PAD,w:LEGEND_WIDTH,h:plan.legendBottom-TOP_PAD}];
   const pageBounds = {x:0,y:0,w:plan.pageWidth,h:plan.pageHeight};
   const labelSize=(edge:C4Edge)=>{
@@ -980,10 +956,45 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
     }
     return textLines.length?{w:Math.max(32,...textLines.map(line=>line.length*6.8+16)),h:Math.max(22,textLines.length*15+10)}:undefined;
   };
-  const globalLabels=global?allocateLabels(model.edges.flatMap((e,index)=>{
+  const routes=new Map<number,RouteEntry>();
+  const routeOne=(index:number,others:Point[][],disjoint:boolean,reserved:Rect[]=[]):RouteEntry|undefined=>{
+
+    const edge=model.edges[index]!;
+    const source=terminal(edge.from,edge.to), target=edge.from===edge.to?source:terminal(edge.to,edge.from);
+    const blocked=reserved.length?[...obstacles,...reserved]:obstacles;
+    const route=routeOrthogonal(source,target,blocked,others,crossingPenalty,disjoint,reservations?.get(index),channels);
+    if(!route)return undefined;
+    const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
+      {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];
+    for (let i=1;i<path.length;i++) {
+      if (blocked.some(rect => segmentHitsRect(path[i-1]!,path[i]!,rect))) {
+        return undefined;
+      }
+    }
+    return {route,path};
+  };
+  const jointResult=joint?routeWithLabels(indices.map(index=>{const size=labelSize(model.edges[index]!);return {index,...(size?{size}:{})};}),labelObstacles,pageBounds,
+    (index,paths,reserved)=>routeOne(index,paths,true,reserved)??routeOne(index,paths,false,reserved)):undefined;
+  if(joint&&!jointResult)throw new C4PprError("joint route/label reservation failed");
+  if(jointResult){
+    for(const [i,r] of jointResult.routes)routes.set(i,r);
+    used.push(...jointResult.paths);
+  }else for(const index of indices){
+    const entry=routeOne(index,used,avoidShared);
+    if(!entry)throw new C4PprError("cannot route edge #"+index+" without crossing a node");
+    used.push(entry.path);routes.set(index,entry);
+  }
+  // Bound the optional expensive search; large graphs retain the existing
+  // deterministic route order. Never relax obstacle clearance.
+  const global=negotiate&&model.edges.length<=80;
+  if(global){
+    negotiateRoutes(routes,routeOne);
+    used.splice(0,used.length,...[...routes.values()].map(r=>r.path));
+  }
+  const globalLabels=jointResult?.labels??(global?allocateLabels(model.edges.flatMap((e,index)=>{
     const size=labelSize(e);
     return size? [{index,size,path:routes.get(index)!.path}]:[];
-  }),labelObstacles,used,pageBounds,channels||association):undefined;
+  }),labelObstacles,used,pageBounds,channels||association):undefined);
   for (const [index, edge] of model.edges.entries()) {
     const kind = edge.numbers !== undefined ? "flow" : "call";
     const stroke = C4PPR_STYLES.lifecycle[edge.lifecycle ?? "existing"];

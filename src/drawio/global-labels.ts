@@ -19,8 +19,13 @@ export function allocateLabels(tasks:LabelTask[],blocked:Rect[],paths:Point[][],
   if(crowded<bestCrowded||crowded===bestCrowded&&(association<bestAssociation||association===bestAssociation&&shift<bestShift)){best=chosen;bestCrowded=crowded;bestShift=shift;bestAssociation=association;}
   if(crowded===0&&shift===0&&association===0)break;
  }
- if(bestCrowded>0&&tasks.length<=80){
+ if((bestCrowded>0||associationAware&&bestAssociation>0)&&tasks.length<=80){
   const choices=new Map(tasks.map(t=>[t.index,clearLabelChoices(t.path,t.size,blocked,paths.filter(p=>p!==t.path),bounds,24,associationAware)]));
+  if(associationAware&&bestCrowded===0){
+   for(const t of tasks)choices.set(t.index,choices.get(t.index)!.filter(p=>{
+    const a=labelAssociation(p.box,t.path,paths.filter(v=>v!==t.path));return !a.detached&&!a.ambiguous;
+   }));
+  }
   const solved=solveLabelChoices(choices,4000);
   if(solved)best=solved;
  }

@@ -66,6 +66,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
         if(channel&&!shortlist.includes(channel))shortlist.push(channel);
         const associated=unique.find(c=>c.variant==="corporate-associated");
         if(associated&&!shortlist.includes(associated))shortlist.push(associated);
+        for(const c of unique.filter(c=>c.variant.startsWith("corporate-joint")))if(!shortlist.includes(c))shortlist.push(c);
       }
       if(base&&!shortlist.some(c=>c.xml===base.xml))shortlist[shortlist.length-1]=base;
       for(const candidate of extra)if(!shortlist.some(c=>c.xml===candidate.xml))shortlist.push(candidate);

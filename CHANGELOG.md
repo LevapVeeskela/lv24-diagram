@@ -227,3 +227,5 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add bounded conflict-negotiated orthogonal routes, soft terminal reservations and multi-order label allocation with capped constraint-search fallback in the experimental corporate profile.
 
 - Add rendered own-route label association metrics and experimental soft spatial routing tracks with length-weighted near-parallel congestion cost.
+
+- Add optional joint route/label reservation candidates (corporate budgets 13–14) and association-aware CSP fallback for geometrically clear but ambiguous labels.
