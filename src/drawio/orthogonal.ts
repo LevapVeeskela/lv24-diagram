@@ -30,10 +30,10 @@ function compact(points: Point[]): Point[] {
   }
   return out;
 }
-function ports(r: Rect) {
+function ports(r: Rect,dense=false) {
   const fractions = r.ports ?? [
     {x:1,y:.5},{x:0,y:.5},{x:.5,y:1},{x:.5,y:0},
-    ...[.25,.75].flatMap(p=>[{x:1,y:p},{x:0,y:p},{x:p,y:1},{x:p,y:0}])
+    ...(dense?[.125,.25,.375,.625,.75,.875]:[.25,.75]).flatMap(p=>[{x:1,y:p},{x:0,y:p},{x:p,y:1},{x:p,y:0}])
   ];
   return fractions.map(f => ({
     fraction:f, point:{x:r.x+r.w*f.x,y:r.y+r.h*f.y},
@@ -41,16 +41,18 @@ function ports(r: Rect) {
   }));
 }
 /** Routes use a rectangular visibility grid and A*; no segment may penetrate any node. */
-export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = [], crossingPenalty=0): RoutedEdge | undefined {
+export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = [], crossingPenalty=0,avoidShared=false): RoutedEdge | undefined {
   const padded = obstacles.map(r=>({x:r.x-PAD,y:r.y-PAD,w:r.w+2*PAD,h:r.h+2*PAD}));
-  const validPorts = (rect: Rect) => ports(rect).filter(p =>
+  const validPorts = (rect: Rect) => ports(rect,avoidShared).filter(p =>
     obstacles.every((r,i)=>r===rect || (!segmentHitsRect(p.point,p.outer,r) &&
       !(p.outer.x>padded[i]!.x && p.outer.x<padded[i]!.x+padded[i]!.w &&
         p.outer.y>padded[i]!.y && p.outer.y<padded[i]!.y+padded[i]!.h))));
   const sp=validPorts(source), tp=validPorts(target);
   if(!sp.length||!tp.length)return undefined;
-  const xs=[...new Set([...padded.flatMap(r=>[r.x,r.x+r.w]),...sp.map(p=>p.outer.x),...tp.map(p=>p.outer.x)])].sort((a,b)=>a-b);
-  const ys=[...new Set([...padded.flatMap(r=>[r.y,r.y+r.h]),...sp.map(p=>p.outer.y),...tp.map(p=>p.outer.y)])].sort((a,b)=>a-b);
+  const extra=avoidShared?used.flatMap(p=>p):[];
+  const xs=[...new Set([...extra.flatMap(p=>[p.x-10,p.x+10]),...padded.flatMap(r=>[r.x,r.x+r.w]),...sp.map(p=>p.outer.x),...tp.map(p=>p.outer.x)])].sort((a,b)=>a-b);
+  const ys=[...new Set([...extra.flatMap(p=>[p.y-10,p.y+10]),...padded.flatMap(r=>[r.y,r.y+r.h]),...sp.map(p=>p.outer.y),...tp.map(p=>p.outer.y)])].sort((a,b)=>a-b);
+  if(xs.length*ys.length>250000)return undefined;
   const width=xs.length, point=(i:number):Point=>({x:xs[i%width]!,y:ys[Math.floor(i/width)]!});
   const index=(p:Point)=>ys.indexOf(p.y)*width+xs.indexOf(p.x);
   const targets=new Map(tp.map(p=>[index(p.outer),p]));
@@ -69,11 +71,23 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
     const lo=Math.min(v?a.y:a.x,v?b.y:b.x),hi=Math.max(v?a.y:a.x,v?b.y:b.x);
     return intervals.filter(([p,q])=>Math.min(q,hi)>Math.max(p,lo)).length;
   };
-  // Charge crossing at entry to a perpendicular occupied segment. Ignore
-  // common endpoints; a repeated edge remains separately penalized.
+  // Count intersections anywhere along this grid step, not only at its
+  // endpoint. Half-open traversal charges each proper crossing once.
+  const hkeys=[...horizontal.keys()].sort((a,b)=>a-b),vkeys=[...vertical.keys()].sort((a,b)=>a-b);
   const crossings=(a:Point,b:Point)=>{
-    const v=a.x===b.x;
-    return ((v?horizontal:vertical).get(v?b.y:b.x)??[]).filter(([p,q])=>p<(v?b.x:b.y)&&(v?b.x:b.y)<q).length;
+    if(!crossingPenalty)return 0;
+    const v=a.x===b.x,map=v?horizontal:vertical,keys=v?hkeys:vkeys;
+    const start=v?a.y:a.x,end=v?b.y:b.x,along=v?a.x:a.y;
+    const lo=Math.min(start,end),hi=Math.max(start,end);
+    let l=0,r=keys.length;
+    while(l<r){const m=(l+r)>>1;if(keys[m]!<lo)l=m+1;else r=m;}
+    let count=0;
+    for(let i=l;i<keys.length&&keys[i]!<=hi;i++){
+      const key=keys[i]!;
+      if(key===start)continue;
+      count+=(map.get(key)??[]).filter(([p,q])=>p<along&&along<q).length;
+    }
+    return count;
   };
   type State={i:number;dir:number;g:number;f:number;start:number;prev?:State};
   const heap:State[]=[];
@@ -85,13 +99,14 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
   const best=new Map<number,number>();
   const offer=(s:State)=>{const key=s.i*3+s.dir;if((best.get(key)??Infinity)<=s.g)return;best.set(key,s.g);push(s);};
   sp.forEach((p,start)=>{
+    if(avoidShared&&occupied(p.point,p.outer))return;
     const g=portPenalty(p.point)+occupied(p.point,p.outer)*500;
     offer({i:index(p.outer),dir:2,g,f:g+heuristic(p.outer),start});
   });
   while(heap.length){
     const s=pop(); if(best.get(s.i*3+s.dir)!==s.g)continue;
     const a=point(s.i), end=targets.get(s.i);
-    if(end && !(source===target && same(sp[s.start]!.outer,end.outer))){
+    if(end && (!avoidShared||!occupied(end.outer,end.point)) && !(source===target && same(sp[s.start]!.outer,end.outer))){
       const chain:Point[]=[];for(let p:State|undefined=s;p;p=p.prev)chain.push(point(p.i));
       const start=sp[s.start]!;
       const all=compact([start.point,...chain.reverse(),end.point]);
@@ -102,7 +117,7 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
     for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]] as const){
       const x=col+dx,y=row+dy;if(x<0||y<0||x>=width||y>=ys.length)continue;
       const i=y*width+x,b=point(i),dir=dx?0:1;
-      if(padded.some(r=>segmentHitsRect(a,b,r)))continue;
+      if(padded.some(r=>segmentHitsRect(a,b,r))||(avoidShared&&occupied(a,b)))continue;
       const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500+crossings(a,b)*crossingPenalty;
       offer({i,dir,g,f:g+heuristic(b),start:s.start,prev:s});
     }

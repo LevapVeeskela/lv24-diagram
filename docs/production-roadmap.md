@@ -32,3 +32,17 @@ Do not label estimated geometry as actual rendering. Do not publish private mate
 - W9.3: Windows/Linux CI workflow and package inventory smoke added; local 130 tests passed, no skipped tests. Remote CI and clean installed-package execution need confirmation.
 
 Remaining: W7.2 aggregate topology, W7.3 dense rendering/route optimization, W8.2–W8.4, W9.1, full W9.2/W9.3, W9.4 and authorized reference benchmark. Do not declare production acceptance until the open release gates are closed.
+
+## Progress checkpoint (Wave 8 / Wave 9)
+
+- W7.2: aggregate root-boundary overview and ACL/flow/change/unknown projections with source relationship indices implemented. Existing navigation index remains available; aggregate view does not assert source ACL or protocols. Actual desktop click behavior and native interactive visibility toggles remain unverified/unimplemented, respectively.
+- W7.3: sampled actual PNG/SVG rendering of the first, middle and last pages (1, 12, 22) of a synthetic 100-node / 500-edge model. Before disjoint routing, 1/3 passed; after, 3/3 pass with zero shared route lengths. Final crossings: 58, 28, 0. This is not full dense-corpus validation, and the first two pages are not yet human-readability acceptance examples.
+- W8.2: canvas clipping is a strict gate; font sizes and contrast are advisory metrics. Optional black/white contrast and bounded native raster scaling. V8 private control document: three pages, all scale 1, zero clipping, low/unknown contrast findings or missing/out-of-bounds SVG labels; minimum font 10 px, so the 12 px advisory still flags smaller labels. No corporate visual parity claim.
+- W8.3: filtered separate views implemented; true interactive Draw.io layer toggles remain open.
+- W8.4: standalone SVG reopened in isolated browser document; actual text ranges and expected node names checked. This uses the same Chromium engine, not an independent rendering engine or complete equivalence proof.
+- W9.1: human-run GET-only Confluence CLI reader implemented; mock tests for auth, context path, exact attachment, wrong origin/page, ambiguous name, redirect, HTML and size limit. No live authorized corporate test: token absent from invoking environment.
+- W9.2: offline viewer CSP, disabled stencil evaluation, XML/viewport/grid bounds, DTD/entity rejection and safe literal-label handling. This is defense in depth, not a comprehensive sandbox/security proof. Production audit: 0 high/critical, 3 low Mermaid/KaTeX findings; no forced breaking dependency changes.
+- W9.3: previous commit 439332a passed Windows/Ubuntu CI. Local full suite 141/141 with browser, package inventory 142 entries, installed-package hybrid render/import smoke implemented and exercised. Updated CI adds installed-package execution.
+- Private V8 round-trip: 28 nodes, 28 relationships, 11 boundaries unchanged, zero import warnings. Original ACL evidence is preserved; these are handoff-based views, not an independently verified AS-IS audit.
+
+Open release gates: review high-crossing dense pages and broader render corpus, true layer toggles (or explicitly approve separate projections instead), desktop navigation and corporate visual benchmark with authorized originals, final security review and updated CI. No merge or package publication in this checkpoint.

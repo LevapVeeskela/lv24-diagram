@@ -199,3 +199,10 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Optimize capacity-constrained partitioning against the legacy baseline; add optional indexed volumes with internal page links.
 - Add opt-in adaptive node dimensions shared by native and ELK placement; test multilingual labels in the actual renderer.
 - Add Windows/Linux CI, package inventory smoke, and production audit threshold; refresh cross-spawn lockfile to resolve the critical advisory.
+
+- Add source-indexed aggregate topology and filtered views; do not infer permissions on aggregate edges.
+- Add actual canvas clipping, advisory font/contrast metrics, optional contrast profile and bounded native-scale raster rendering.
+- Validate standalone SVG text ranges and expected component names; escape literal display fields without changing semantic metadata.
+- Add disjoint routing candidates, crossing accounting, hybrid fallback and sampled dense render benchmark.
+- Harden offline viewer CSP, XML and viewport limits; add explicit GET-only Confluence reader with bounded downloads and no redirects.
+- Add installed-package smoke test to CI.

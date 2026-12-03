@@ -30,7 +30,8 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
   const dir=withRender?await mkdtemp(join(tmpdir(),"lv24-c4-")):undefined;
   try {
     for(const [i,page] of c4Pages(model).entries()){
-      const search=buildC4Candidates(page);
+      const hybrid=page.layoutEngine==="hybrid"&&page.layout!=="columns"&&page.layout!=="adaptive";
+      const search=buildC4Candidates(page,hybrid);
       const base=search.candidates.find(c=>c.variant==="baseline");
       const external:PreparedPage["external"]=[];
       const extra:C4LayoutCandidate[]=[];
@@ -45,6 +46,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           }catch(e){external.push({variant,status:"rejected",reason:e instanceof Error?e.message:String(e)});}
         }
       }
+      if(!search.candidates.length&&!extra.length)throw new Error("all estimated candidates rejected: "+[...search.failures,...external.map(e=>e.reason)].filter(Boolean).join("; "));
       const common={title:page.title,external,attempted:search.attempted+external.filter(e=>e.status!=="skipped").length,rejected:search.rejected+external.filter(e=>e.status==="rejected").length,...(base?{baselineScore:base.metrics.score}:{})};
       if(!dir){
         const best=[...search.candidates,...extra].sort((a,b)=>a.reviewLabels-b.reviewLabels||Number(a.metrics.sharedLength>8)-Number(b.metrics.sharedLength>8)||a.metrics.score-b.metrics.score)[0]!;
@@ -67,7 +69,8 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           const svgPath=path+".svg";
           const rendered=await renderDrawioPng(candidate.xml,path,{
             ...(withSvg?{svgOut:svgPath}:{}),
-            expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review"}
+            ...(page.rasterScale==="native"?{viewportWidth:Math.max(2200,candidate.canvas.width+60),viewportHeight:Math.max(1400,candidate.canvas.height+60),minScale:0.99}:{}),
+            expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review",nodeNames:page.nodes.map(n=>n.name)}
           });
           const png=await readFile(path);
           const svg=withSvg?await readFile(svgPath,"utf8"):undefined;
@@ -87,7 +90,8 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
     const quality={...estimated,status:withRender?(verified&&estimated.reviewLabels===0?"rendered-clear":"review-required"):estimated.status,
       renderedGeometryVerified:verified,
       layouts:pages.map(p=>({title:p.title,variant:p.candidate.variant,attempted:p.attempted,rejected:p.rejected,
-        rendered:p.rendered,renderRejected:p.renderRejected,external:p.external,baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics})),
+        rendered:p.rendered,renderRejected:p.renderRejected,external:p.external,baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
+      svgAudits:pages.flatMap(p=>p.render?.svgValidation?[{title:p.title,...p.render.svgValidation}]:[]),
       renderedAudits:pages.flatMap(p=>p.render?.geometry?[{title:p.title,...p.render.geometry}]:[])};
     return {xml,pages,quality};
   }finally{if(dir)await rm(dir,{recursive:true,force:true});}

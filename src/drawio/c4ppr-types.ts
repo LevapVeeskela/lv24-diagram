@@ -97,6 +97,10 @@ export interface C4Model {
   detail?: "compact" | "full";
   /** Expand catalog dimensions for long visible text without reducing font size. */
   nodeSizing?: "catalog" | "adaptive";
+  /** Preserve notation fills; select dark/light text for better contrast. */
+  contrastText?: boolean;
+  /** Native avoids shrinking raster output to the default viewport. */
+  rasterScale?: "fit" | "native";
   /** Strict by default; review permits a visibly flagged estimated crowded label. */
   quality?: "strict" | "review";
   nodes: C4Node[];

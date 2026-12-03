@@ -107,3 +107,26 @@ The split optimizer compares legacy sequential partitioning with endpoint-overla
 Use `c4-split --overview` (MCP `includeOverview: true`) to generate indexed documents in addition to the original partition. Each indexed volume contains an index and up to eleven detail pages. The index nodes are navigation objects, not deployed components or permissions. `indexedNavigation` maps global detail page numbers to volume/local page. Internal `pageLink` targets must exist within the same document; unsupported imported links are reported. Original linked pages must be remapped before splitting. Cross-volume links are not emitted.
 
 Set `nodeSizing: "adaptive"` to expand nodes for long visible text while preserving catalog minimums and typography. Both placement engines and the router use the same dimensions. Width is bounded at 640 units (or the catalog minimum), height at 600; excessive visible text requires a concise summary. Text width/height estimates are heuristic, including broad CJK character widths, and the strict renderer still decides actual fit. The default remains catalog sizing for reproducibility.
+
+## Visual acceptance, topology projections and disjoint routing
+
+`c4-views --mode overview|acl|flow|changes|unknown` / MCP `diagram_c4_views` generate derived views with coverage indices. Overview aggregates declared root boundaries and retains internal/aggregate relationship indices; aggregate edges do not assert access or protocols. Unassigned nodes remain separate. Oversized overview or empty filter results have no renderable model. ACL and other filtered views preserve selected source metadata and explicitly list omitted nodes/edges. They are separate views, not interactive Draw.io layer toggles or a security decision.
+
+The viewer audit now also checks actual canvas clipping and reports font size, contrast and unmeasured colors. A contrast ratio below 4.5 and rendered fonts below 12 px are advisory readability flags, not calibrated corporate acceptance criteria. `contrastText: true` selects black/white text while retaining the original fill and lifecycle palette; explicit dark text is used on headings and relationship labels. `rasterScale: "native"` requests native-scale PNG (at least 0.99) with a bounded viewport (8192 px per axis, 16 MP); oversized candidates must be partitioned. Default fit mode is preserved. Small catalog labels remain possible.
+
+Standalone SVG validation opens the selected export in a separate browser document with restrictive CSP, measures actual text ranges within foreignObject, and checks expected component names. This is not a complete semantic SVG equivalence proof or an independent rendering engine. Internal Draw.io page links are stripped from standalone SVG only. Generated display attributes escape literal HTML-sensitive characters separately from authoritative C4 metadata; imported stale display attributes are flagged. When editing those values in Draw.io, regenerate/update the corresponding display attribute too.
+
+Dense native search includes disjoint route candidates with extra ports, offset grid coordinates, hard exclusion of occupied route segments and crossing-aware costs. Candidate search remains bounded; the native routing grid is capped at 250000 points. Dense small views use up to 12 candidates by default (explicit budget still applies). Hybrid export can try ELK even when all native candidates fail. Hard geometry rejection is unchanged. More crossings can be the cost of avoiding shared segments: a geometrically valid dense diagram is not necessarily visually acceptable.
+
+The loopback viewer now uses a nonce-based CSP, disables stencil evaluation, caps XML bytes and viewport size, and rejects DTD/entity declarations. External requests remain blocked. Do not render unreviewed imported XML; these are defense-in-depth controls, not a formal sandbox proof.
+
+## Read-only Confluence
+
+```powershell
+# Set CONFLUENCE_TOKEN in the invoking environment using your approved secret mechanism.
+lv24-diagram confluence-read --page 123 --base-url https://your-wiki.example/wiki --out page.json
+lv24-diagram confluence-read --page 123 --base-url https://your-wiki.example/wiki --attachment architecture.drawio --out architecture.drawio
+lv24-diagram c4-import --in architecture.drawio --out import-report.json
+```
+
+The explicit human-run CLI only issues GET, supports bearer or basic auth with `--user`, rejects redirects and off-origin/wrong-page downloads, requires an exact unambiguous attachment name, limits responses to 8 MiB and attachment inventory to 1000, and does not overwrite existing output. Page storage HTML is saved as data, not executed. Downloaded Draw.io XML is inspected without rendering before saving. No credentials are passed in command flags or stored in output. Confluence SSO redirects/HTML are rejected; real server compatibility needs authorized testing. This reader is intentionally not exposed as an arbitrary credential-bearing MCP URL tool. Existing human-run upload command remains separate.

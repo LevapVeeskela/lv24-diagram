@@ -91,3 +91,11 @@ test("strict rendered geometry validates actual cells and rejects count mismatch
     await assert.rejects(renderDrawioPng(xml,join(dir,"bad.png"),{expectedGeometry:{nodes:3,edges:1,strict:true}}),/rendered geometry rejected/);
   });
 });
+
+test("renderer rejects DTD declarations and excessive viewport before launching",async()=>{
+ await withTempDir(async dir=>{
+  const path=join(dir,"never.png");
+  await assert.rejects(renderDrawioPng('<!DOCTYPE mxfile><mxfile/>',path),/DTD\/entity/);
+  await assert.rejects(renderDrawioPng(emitC4Drawio(MODEL),path,{viewportWidth:9000}),/budget/);
+ });
+});

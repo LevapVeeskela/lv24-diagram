@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { filterC4, overviewC4, viewFilters, type ViewFilter } from "./drawio/c4-views.js";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -8,6 +9,7 @@ import { promisify } from "node:util";
 import { buildArchDiagram, summarizeScan, type ArchView } from "./arch/diagram.js";
 import { scanArchitecture } from "./arch/scan.js";
 import { CONFIG_TEMPLATE, loadConfig, resolveDocsDir, type DiagramConfig } from "./config.js";
+import { ConfluenceReader } from "./confluence/read.js";
 import { ConfluenceUploadError, uploadConfluenceAttachment } from "./confluence/upload.js";
 import { DrawioClient } from "./drawio/client.js";
 import { c4Pages } from "./drawio/c4ppr.js";
@@ -364,6 +366,23 @@ async function commandC4Split(args:CliArgs):Promise<number>{
     console.log(JSON.stringify({report:resolve(out),pages:result.coverage.pages,volumes:result.coverage.volumes,nodes:result.coverage.nodes,edges:result.coverage.edges}));return 0;
   }catch(error){console.error("C4 split failed: "+errorMessage(error));return 2;}
 }
+async function commandC4Views(args:CliArgs):Promise<number>{
+  const input=flagString(args,"in"),out=flagString(args,"out"),mode=flagString(args,"mode"),model=flagString(args,"model");
+  if(!input||!out||!mode||!(mode==="overview"||viewFilters.includes(mode as ViewFilter))){
+    console.error("usage: c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--page N] [--model view.json]");return 2;
+  }
+  try{
+    distinctPaths([input],[out,...(model?[model]:[])]);
+    const source=await selectC4Page(input,flagString(args,"page"));
+    const result=mode==="overview"?overviewC4(source):filterC4(source,mode as ViewFilter);
+    await writeJson(out,result);
+    if(model){
+      if(!result.view){console.error("no renderable view; inspect report");return 2;}
+      await writeJson(model,result.view);
+    }
+    console.log(JSON.stringify({report:resolve(out),renderable:Boolean(result.view),coverage:result.coverage}));return 0;
+  }catch(error){console.error("C4 view failed: "+errorMessage(error));return 2;}
+}
 async function commandVisualDiff(args:CliArgs):Promise<number>{
   const before=flagString(args,"before"),after=flagString(args,"after"),out=flagString(args,"out"),diff=flagString(args,"diff");
   if(!before||!after||!out){console.error("usage: visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>] [--pixel-tolerance N] [--max-changed-ratio R]");return 2;}
@@ -380,6 +399,32 @@ async function commandVisualDiff(args:CliArgs):Promise<number>{
 
 // Human-run helper for external writes: agents never publish to Confluence
 // (spec docs/plans/2026-12-03-c4-ppr-spec.md §B3).
+async function commandConfluenceRead(args:CliArgs):Promise<number>{
+  const page=flagString(args,"page"),baseUrl=flagString(args,"base-url"),out=flagString(args,"out"),name=flagString(args,"attachment"),user=flagString(args,"user");
+  const token=process.env.CONFLUENCE_TOKEN;
+  if(!page||!baseUrl||!out||!token){
+    console.error("usage: confluence-read --page ID --base-url HTTPS_URL --out FILE [--attachment EXACT_NAME] [--user LOGIN]; set CONFLUENCE_TOKEN");return 2;
+  }
+  try{
+    const client=new ConfluenceReader({baseUrl,pageId:page,token,...(user?{username:user}:{})});
+    const target=resolve(out);
+    if(existsSync(target))throw new Error("output already exists; choose a new file");
+    await mkdir(dirname(target),{recursive:true});
+    if(name){
+      const item=await client.diagram(name);
+      // Parse without rendering before writing an untrusted attachment.
+      const inspected=importC4Drawio(item.bytes.toString("utf8").replace(/^\uFEFF/,""));
+      await writeFile(target,item.bytes,{flag:"wx"});
+      console.log(JSON.stringify({path:target,sha256:item.sha256,pages:inspected.document.pages.length,complete:inspected.complete,warnings:inspected.warnings.length}));
+    }else{
+      const data={page:await client.page(),attachments:await client.attachments()};
+      await writeFile(target,JSON.stringify(data,null,2)+"\n",{encoding:"utf8",flag:"wx"});
+      console.log(JSON.stringify({path:target,attachments:data.attachments.length}));
+    }
+    return 0;
+  }catch(error){console.error("Confluence read failed: "+errorMessage(error).replaceAll(token,"[redacted]"));return 2;}
+}
+
 async function commandConfluenceUpload(args: CliArgs): Promise<number> {
   const page = flagString(args, "page");
   const baseUrl = flagString(args, "base-url");
@@ -570,7 +615,9 @@ function usage(): string {
     "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
+    "  lv24-diagram c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--model view.json]",
     "  lv24-diagram visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>]",
+    "  lv24-diagram confluence-read --page ID --base-url HTTPS_URL --out FILE [--attachment EXACT_NAME] [--user LOGIN]",
     "  lv24-diagram confluence-upload --page <id> --base-url <url> --file <path> [--user <login>]",
     "                                       attach a file to a Confluence page (external write; human-run)",
     "  lv24-diagram brain                   print the curated project context",
@@ -602,8 +649,12 @@ async function main(): Promise<number> {
       return commandC4Diff(args);
     case "c4-split":
       return commandC4Split(args);
+    case "c4-views":
+      return commandC4Views(args);
     case "visual-diff":
       return commandVisualDiff(args);
+    case "confluence-read":
+      return commandConfluenceRead(args);
     case "confluence-upload":
       return commandConfluenceUpload(args);
     case "brain":

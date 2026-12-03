@@ -39,7 +39,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "doctor": "node dist/src/cli.js doctor"
+    "doctor": "node dist/src/cli.js doctor",
+    "smoke:installed": "node scripts/installed-smoke.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

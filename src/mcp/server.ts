@@ -1,3 +1,4 @@
+import { filterC4, overviewC4, viewFilters } from "../drawio/c4-views.js";
 import { basename, join, resolve } from "node:path";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -90,6 +91,8 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   kind: z.enum(["C2", "DD", "ACL", "FLOW"]),
   detail: z.enum(["compact", "full"]).optional(),
   nodeSizing: z.enum(["catalog", "adaptive"]).optional(),
+  contrastText: z.boolean().optional(),
+  rasterScale: z.enum(["fit","native"]).optional(),
   quality: z.enum(["strict", "review"]).optional(),
   layout: z.enum(["columns", "adaptive", "optimized"]).optional(),
   layoutBudget: z.number().int().min(1).max(12).optional(),
@@ -397,6 +400,14 @@ export function buildServer(runtime: Runtime): McpServer {
     inputSchema:{model:c4ModelSchema,maxNodes:z.number().int().min(2).max(100).optional(),maxEdges:z.number().int().min(1).max(200).optional(),includeOverview:z.boolean().optional()}
   },async({model,maxNodes,maxEdges,includeOverview})=>{
     try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{}),...(includeOverview!==undefined?{includeOverview}:{})}));}catch(error){return fail(error);}
+  });
+
+  server.registerTool("diagram_c4_views",{
+    title:"Project or aggregate C4 topology",
+    description:"Read-only filtered views (ACL, explicit flow, changes, unknown) or aggregate declared root boundaries. Returns source-index coverage; does not infer permissions.",
+    inputSchema:{model:c4ModelSchema,mode:z.enum(["overview",...viewFilters])}
+  },async({model,mode})=>{
+    try{return ok(mode==="overview"?overviewC4(model):filterC4(model,mode));}catch(error){return fail(error);}
   });
 
   server.registerTool("diagram_c4_diff",{

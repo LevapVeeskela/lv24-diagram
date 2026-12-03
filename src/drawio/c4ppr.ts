@@ -18,6 +18,7 @@
 // Model contracts live in c4ppr-types.ts (shared with the CLI/MCP entry
 // points); re-exported here so emitter consumers keep a single import surface.
 import { placeEdgeLabel, routeOrthogonal, segmentHitsRect, type Point, type Rect } from "./orthogonal.js";
+import { contrastRatio } from "./render-quality.js";
 import type { ExternalPlacement } from "./elk-placement.js";
 import { orderBoundaries } from "./graph-order.js";
 import { measureLayout, type LayoutMetrics } from "./layout-metrics.js";
@@ -266,6 +267,7 @@ interface LayoutVariant {
   order?: "degree" | "flow";
   gap?: number;
   crossingPenalty?: number;
+  avoidShared?: boolean;
   graphOrder?: boolean;
   routeOrder?: "reverse" | "longest";
   placement?: ExternalPlacement;
@@ -274,6 +276,7 @@ export interface C4LayoutCandidate {
   xml: string;
   variant: string;
   metrics: LayoutMetrics;
+  canvas: {width:number;height:number};
   reviewLabels: number;
 }
 const BASE_VARIANT: LayoutVariant = {name:"baseline"};
@@ -287,14 +290,14 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   lines.push('<mxfile host="lv24-diagram">');
   lines.push(`  <diagram id="c4-ppr" name="${esc(model.title)}">`);
   lines.push(
-    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}" c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}" c4NodeSizing="${model.nodeSizing??"catalog"}">`,
+    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}" c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}" c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}">`,
   );
   lines.push("      <root>");
   lines.push('        <mxCell id="0" />');
   lines.push('        <mxCell id="1" parent="0" />');
   emitLanes(plan, lines);
   emitNodes(model, plan, lines);
-  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder);
+  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
@@ -302,12 +305,12 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   lines.push("</mxfile>");
   const xml=lines.join("\n");
   const reviewLabels=(xml.match(/ c4LabelPlacement="review"/g)??[]).length;
-  return {xml,variant:variant.name,metrics,reviewLabels};
+  return {xml,variant:variant.name,metrics,canvas:{width:plan.pageWidth,height:plan.pageHeight},reviewLabels};
 }
 
 /** Deterministic candidate search; baseline is always considered. Explicit adaptive/columns
  * retain a single layout. A budget bounds CPU cost, not quality claims. */
-export function buildC4Candidates(model:C4PprModel): { candidates:C4LayoutCandidate[]; attempted:number; rejected:number } {
+export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candidates:C4LayoutCandidate[]; attempted:number; rejected:number; failures:string[] } {
   validateModel(model);
   const groups=new Set(model.nodes.map(n=>n.lane).filter(Boolean)).size;
   const variants:LayoutVariant[]=[BASE_VARIANT];
@@ -319,11 +322,11 @@ export function buildC4Candidates(model:C4PprModel): { candidates:C4LayoutCandid
       {name:"graph-order",graphOrder:true,order:"degree",crossingPenalty:100},
       {name:"graph-order-longest",graphOrder:true,order:"flow",routeOrder:"longest"},
       {name:"graph-order-reverse",graphOrder:true,routeOrder:"reverse"},
-      {name:"graph-wide",graphOrder:true,nodeColumns:2,groupColumns:Math.min(3,Math.max(1,groups))},
-      {name:"compact",gap:130,graphOrder:true,order:"flow"},
-      {name:"wide-gutters",gap:260,graphOrder:true,routeOrder:"longest",crossingPenalty:100});
+      model.edges.length>=18?{name:"disjoint-crossing-aware",graphOrder:true,order:"degree",routeOrder:"longest",crossingPenalty:450,avoidShared:true}:{name:"graph-wide",graphOrder:true,nodeColumns:2,groupColumns:Math.min(3,Math.max(1,groups))},
+      {name:"disjoint",graphOrder:true,order:"flow",routeOrder:"longest",crossingPenalty:100,avoidShared:true},
+      {name:"disjoint-wide",gap:260,graphOrder:true,routeOrder:"longest",crossingPenalty:100,avoidShared:true});
   }
-  const automatic=model.nodes.length<=30&&model.edges.length<=60?8:model.nodes.length<=80&&model.edges.length<=120?3:1;
+  const automatic=model.nodes.length<=30&&model.edges.length<=60?(model.edges.length>=18?12:8):model.nodes.length<=80&&model.edges.length<=120?3:1;
   const budget=Math.min(variants.length,model.layoutBudget??automatic);
   const candidates:C4LayoutCandidate[]=[];
   const failures:unknown[]=[];
@@ -333,9 +336,9 @@ export function buildC4Candidates(model:C4PprModel): { candidates:C4LayoutCandid
       failures.push(error);
     }
   }
-  if(!candidates.length)throw failures[0]??new C4PprError("no layout candidates");
+  if(!candidates.length&&!allowEmpty)throw failures[0]??new C4PprError("no layout candidates");
   candidates.sort((a,b)=>a.reviewLabels-b.reviewLabels || Number(a.metrics.sharedLength>8)-Number(b.metrics.sharedLength>8) || a.metrics.score-b.metrics.score);
-  return {candidates,attempted:budget,rejected:failures.length};
+  return {candidates,attempted:budget,rejected:failures.length,failures:failures.map(e=>e instanceof Error?e.message:String(e))};
 }
 
 export function emitC4Drawio(model: C4PprModel): string {
@@ -699,13 +702,30 @@ function emitLanes(plan: Plan, lines: string[]): void {
   for (const lane of [...plan.lanes].sort((a,b)=>depth(a)-depth(b))) {
     const parent=lane.parent?byId.get(lane.parent):undefined;
     lines.push(
-      `        <mxCell id="${lane.id}" value="${esc(lane.name)}" c4Boundary="1" style="html=1;whiteSpace=wrap;container=1;collapsible=0;fillColor=none;verticalAlign=top;fontSize=14;fontStyle=1;" vertex="1" parent="${lane.parent??"1"}">`,
+      `        <mxCell id="${lane.id}" value="${esc(escapeLabelText(lane.name))}" c4Boundary="1"${escapeLabelText(lane.name)!==lane.name?` c4BoundaryName="${esc(lane.name)}"`:""} style="html=1;whiteSpace=wrap;container=1;collapsible=0;fillColor=none;verticalAlign=top;fontSize=14;fontStyle=1;fontColor=#000000;" vertex="1" parent="${lane.parent??"1"}">`,
     );
     lines.push(
       `          <mxGeometry x="${lane.x-(parent?.x??0)}" y="${lane.y-(parent?.y??0)}" width="${lane.w}" height="${lane.h}" as="geometry" />`,
     );
     lines.push("        </mxCell>");
   }
+}
+
+/** Metadata is literal text, whereas placeholder substitution is HTML.
+ * Keep the authoritative fields unchanged; derive escaped display fields only
+ * when needed. Draw.io editing tools must update both on such fields. */
+export function escapeLabelText(value:string):string {
+  return value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+}
+function safeLabel(label:string,values:Record<string,string|undefined>){
+  let extra="";
+  const html=label.replace(/%(c4[A-Za-z]+)%/g,(match,key:string)=>{
+    const value=values[key];if(value===undefined||escapeLabelText(value)===value)return match;
+    const attr="c4Display"+key.slice(2);
+    if(!extra.includes(" "+attr+"="))extra+=' '+attr+'="'+esc(escapeLabelText(value))+'"';
+    return "%"+attr+"%";
+  });
+  return {html,extra};
 }
 
 function emitNodes(model: C4PprModel, plan: Plan, lines: string[]): void {
@@ -721,11 +741,12 @@ function emitNodes(model: C4PprModel, plan: Plan, lines: string[]): void {
     const compact = model.detail === "compact";
     const label = (compact ? "<b>%c4Name%</b>" + (node.summary ? "<div>%c4Summary%</div>" : "") : nodeLabel(node.kind)) +
       (node.evidence ? "<div>[%c4Evidence%]</div>" : "");
+    const display=safeLabel(label,{...Object.fromEntries(Object.keys(NODE_ATTR_FIELD).map(k=>[k,nodeAttrValue(node,k)])),c4Summary:node.summary,c4Evidence:node.evidence});
     lines.push(
-      `        <object label="${esc(label)}" placeholders="1"${attrs} id="${esc(node.id)}">`,
+      `        <object label="${esc(display.html)}" placeholders="1"${attrs}${display.extra} id="${esc(node.id)}">`,
     );
     lines.push(
-      `          <mxCell style="${esc(elementStyle(node.kind, node.lifecycle))}" vertex="1" parent="${parent}">`,
+      `          <mxCell style="${esc(elementStyle(node.kind, node.lifecycle,model.contrastText))}" vertex="1" parent="${parent}">`,
     );
     lines.push(
       `            <mxGeometry x="${x}" y="${y}" width="${size.w}" height="${size.h}" as="geometry" />`,
@@ -734,7 +755,7 @@ function emitNodes(model: C4PprModel, plan: Plan, lines: string[]): void {
     lines.push("        </object>");
     if (node.num !== undefined && node.num !== "") {
       lines.push(
-        `        <mxCell value="${esc(node.num)}" c4Decoration="number" style="text;html=1;fontSize=10;fontStyle=1;align=left;verticalAlign=bottom;fontColor=#222429;" vertex="1" parent="${parent}">`,
+        `        <mxCell value="${esc(escapeLabelText(node.num))}" c4Decoration="number" style="text;html=1;fontSize=10;fontStyle=1;align=left;verticalAlign=bottom;fontColor=#222429;" vertex="1" parent="${parent}">`,
       );
       lines.push(
         `          <mxGeometry x="${x - 6}" y="${y - 18}" width="${size.w}" height="16" as="geometry" />`,
@@ -744,7 +765,7 @@ function emitNodes(model: C4PprModel, plan: Plan, lines: string[]): void {
   }
 }
 
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"]): LayoutMetrics {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false): LayoutMetrics {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=nodeDimensions(model,cell.node);
@@ -778,7 +799,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
   for(const index of indices){
     const edge=model.edges[index]!;
     const source=rectangles.get(edge.from)!, target=rectangles.get(edge.to)!;
-    const route=routeOrthogonal(source,target,obstacles,used,crossingPenalty);
+    const route=routeOrthogonal(source,target,obstacles,used,crossingPenalty,avoidShared);
     if(!route) throw new C4PprError(`cannot route edge #${index} without crossing a node`);
     const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
       {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];
@@ -801,6 +822,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
         : `endArrow=classicThin;strokeWidth=2;strokeColor=${stroke};edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;html=1;labelBackgroundColor=none;fontSize=11;`) +
       (edge.interaction === "async" || edge.interaction === "conditional" || edge.access?.modes.includes("deny") || edge.access?.modes.includes("ask") ? "dashed=1;" : "") +
       (edge.access ? "labelBackgroundColor=#ffffff;" : "");
+    if(model.contrastText)style+="fontColor=#222429;";
     const routed = routes.get(index)!.route;
     style=style.replaceAll("edgeStyle=orthogonalEdgeStyle","edgeStyle=segmentEdgeStyle")+
       `exitX=${routed.exit.x};exitY=${routed.exit.y};entryX=${routed.entry.x};entryY=${routed.entry.y};exitPerimeter=0;entryPerimeter=0;noEdgeStyle=1;labelBackgroundColor=#ffffff;`;
@@ -825,8 +847,9 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
     const placement=path && textLines.length ? placeEdgeLabel(path,size,labelObstacles,used.filter(p=>p!==path),pageBounds) : undefined;
     if (placement?.crowded && model.quality !== "review") throw new C4PprError(`edge #${index+1} label has no clear estimated placement; split the view or shorten the label`);
     if(placement) labelObstacles.push(placement.box);
+    const display=safeLabel(label,{...Object.fromEntries(Object.keys(EDGE_ATTR_FIELD).map(k=>[k,edgeAttrValue(edge,k)])),c4Ref:edge.ref,c4Access:access?.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / "),c4Evidence:access?.evidence,c4Restriction:access?.restriction});
     lines.push(
-      `        <object label="${esc(label)}" placeholders="1"${attrs}${placement?.crowded ? ' c4LabelPlacement="review"' : ""} id="edge_${index + 1}">`,
+      `        <object label="${esc(display.html)}" placeholders="1"${attrs}${display.extra}${placement?.crowded ? ' c4LabelPlacement="review"' : ""} id="edge_${index + 1}">`,
     );
     lines.push(
       `          <mxCell style="${esc(style)}" edge="1" parent="1" source="${esc(edge.from)}" target="${esc(edge.to)}">`,
@@ -853,7 +876,7 @@ function edgeAttrValue(edge: C4PprEdge, attr: string): string {
 
 function emitLegend(model: C4PprModel, plan: Plan, lines: string[]): void {
   lines.push(
-    `        <mxCell value="${esc(`Легенда · C4-PPR ${model.kind}`)}" c4Decoration="legend" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;" vertex="1" parent="1">`,
+    `        <mxCell value="${esc(`Легенда · C4-PPR ${model.kind}`)}" c4Decoration="legend" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontColor=#000000;" vertex="1" parent="1">`,
   );
   lines.push(
     `          <mxGeometry x="${plan.legendX}" y="${TOP_PAD}" width="${LEGEND_WIDTH}" height="24" as="geometry" />`,
@@ -868,7 +891,7 @@ function emitLegend(model: C4PprModel, plan: Plan, lines: string[]): void {
       lines,
       y,
       element.title,
-      `rounded=1;arcSize=6;html=1;whiteSpace=wrap;fillColor=${element.fill};strokeColor=${C4PPR_STYLES.lifecycle.existing};fontColor=${element.font};`,
+      `rounded=1;arcSize=6;html=1;whiteSpace=wrap;fillColor=${element.fill};strokeColor=${C4PPR_STYLES.lifecycle.existing};fontColor=${textColor(element,model.contrastText)};`,
     );
     y += 28;
   }
@@ -883,7 +906,7 @@ function emitLegend(model: C4PprModel, plan: Plan, lines: string[]): void {
     y += 28;
   }
   if (model.state) {
-    emitLegendEntry(plan, lines, y, "View: " + model.state, "text;html=1;fontStyle=1;"); y += 28;
+    emitLegendEntry(plan, lines, y, "View: " + model.state, "text;html=1;fontStyle=1;fontColor=#000000;"); y += 28;
   }
   if (model.edges.some(edge => edge.access)) {
     for (const label of ["R — read", "W — write", "W: proposal — outbox", "ask — approval required", "deny — forbidden", "EXEC — execution", "unknown — not verified", "observed / proposed / unknown"]) {
@@ -900,7 +923,13 @@ function emitLegendEntry(plan: Plan, lines: string[], y: number, label: string, 
   lines.push("        </mxCell>");
 }
 
-function elementStyle(kind: C4NodeKind, lifecycle: Lifecycle | undefined): string {
+export function textColor(element:C4PprElementStyle,enhance=false):string {
+  if(!enhance)return element.font;
+  const background=element.fill==="none"?"#ffffff":element.fill;
+  const dark="#000000",light="#ffffff";
+  return (contrastRatio(dark,background)??0)>=(contrastRatio(light,background)??0)?dark:light;
+}
+function elementStyle(kind: C4NodeKind, lifecycle: Lifecycle | undefined,enhance=false): string {
   const element = C4PPR_STYLES.elements[kind];
   const stroke = C4PPR_STYLES.lifecycle[lifecycle ?? "existing"];
   const parts: string[] = ["html=1", "whiteSpace=wrap", "metaEdit=1", "strokeWidth=3"];
@@ -932,7 +961,7 @@ function elementStyle(kind: C4NodeKind, lifecycle: Lifecycle | undefined): strin
       parts.push("rounded=1", "arcSize=6");
       break;
   }
-  parts.push(`fillColor=${element.fill}`, `strokeColor=${stroke}`, `fontColor=${element.font}`);
+  parts.push(`fillColor=${element.fill}`, `strokeColor=${stroke}`, `fontColor=${textColor(element,enhance)}`);
   return parts.join(";");
 }
 

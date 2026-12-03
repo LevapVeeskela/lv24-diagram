@@ -219,3 +219,7 @@ The optimizer ranks length, bends, crossings, shared segments, area and aspect r
 Use `layoutEngine: "hybrid"` to opt into bounded ELK placement candidates in CLI/MCP; native routing and strict quality checks remain mandatory. Export standalone vector SVG with `c4 --svg architecture.svg` or MCP `renderSvg: true`. `visual-diff` compares PNG baselines without resizing; `c4-split` / `diagram_c4_split` partition large models while reporting coverage and repeated context nodes. See [quality limits and examples](docs/c4-quality.md).
 
 Partition search now minimizes page count and repeated endpoints relative to its baseline. Use `c4-split --overview` / MCP `includeOverview: true` for optional indexed volumes with internal page links. Set `nodeSizing: "adaptive"` for bounded expansion of long labels, retaining the actual geometry gate. See [production roadmap](docs/production-roadmap.md) for release criteria and known gaps.
+
+### Visual acceptance and read-only reference import
+
+Use `contrastText: true` and `rasterScale: "native"` for improved contrast and full-scale PNG subject to a bounded viewport. Quality reports include canvas clipping, font size, contrast and standalone SVG text checks. `c4-views` / `diagram_c4_views` provide aggregate topology and filtered views with source coverage. The explicit `confluence-read` CLI reads page storage or an exact attachment with `CONFLUENCE_TOKEN`; it never follows redirects or mutates Confluence. See [quality limits](docs/c4-quality.md) and [production roadmap](docs/production-roadmap.md).

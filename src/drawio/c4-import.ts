@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { SaxesParser } from "saxes";
-import { C4PPR_STYLES, validateModel } from "./c4ppr.js";
+import { C4PPR_STYLES, validateModel, escapeLabelText } from "./c4ppr.js";
 import type { C4Model, C4Document, C4Node, C4Edge, Lifecycle, Evidence, AccessMode } from "./c4ppr-types.js";
 
 const MAX_BYTES=8*1024*1024;
@@ -98,7 +98,8 @@ export function importC4Drawio(xml:string){
     const bounds=new Map<string,string>(),names=new Set<string>();
     for(const c of cells){
       if(c.attrs.c4Boundary!=="1"&&!(isLegacy&&/^lane_\d+$/.test(c.id)&&c.cell.attrs.vertex==="1"))continue;
-      const name=c.attrs.value??c.attrs.c4Name;
+      const name=c.attrs.c4BoundaryName??c.attrs.value??c.attrs.c4Name;
+      if(c.attrs.c4BoundaryName&&c.attrs.value!==escapeLabelText(c.attrs.c4BoundaryName))warn("loss","boundary display text disagrees with metadata",c.id);
       if(!name||names.has(name)){warn("loss","unnamed or duplicate boundary",c.id);continue;}
       names.add(name);bounds.set(c.id,name);
     }
@@ -111,7 +112,15 @@ export function importC4Drawio(xml:string){
     }
     const nodes:C4Node[]=[],edges:C4Edge[]=[];
     const checkMetadata=(c:Cell,known:readonly string[])=>{
-      const extra=Object.keys(c.attrs).filter(k=>!known.includes(k)&&!["id","label","placeholders","c4Lifecycle","c4Evidence"].includes(k));
+      const recognized=[...known,"id","label","placeholders","c4Lifecycle","c4Evidence"];
+      const extra=Object.keys(c.attrs).filter(k=>{
+        if(recognized.includes(k))return false;
+        if(k.startsWith("c4Display")){
+          const raw="c4"+k.slice(9);
+          if(recognized.includes(raw)&&c.attrs[raw]!==undefined&&escapeLabelText(c.attrs[raw]!)===c.attrs[k])return false;
+        }
+        return true;
+      });
       if(extra.length)warn("loss","unsupported metadata retained in inventory: "+extra.join(", "),c.id);
     };
     const knownDecorations=new Set(["PPR Role","Ext. Role","Application","External system","Component","External Component","Component: Database","Broker","Module","Ext. Module","Deployment Node","Info Object","existing","new","changed","removed","R — read","W — write","W: proposal — outbox","ask — approval required","deny — forbidden","EXEC — execution","unknown — not verified","observed / proposed / unknown"]);
@@ -188,7 +197,7 @@ export function importC4Drawio(xml:string){
     }
     if(!nodes.length)warn("loss","no recognized C4 nodes");
     const allGrouped=nodes.every(n=>n.lane!==undefined);
-    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(detail?{detail}:{}),nodes,edges,
+    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(graph.attrs.c4ContrastText==="1"?{contrastText:true}:{}),...(graph.attrs.c4RasterScale==="native"?{rasterScale:"native" as const}:{}),...(detail?{detail}:{}),nodes,edges,
       ...(allGrouped&&bounds.size?{lanes:[...bounds.values()]}:{}),...(laneParents.length?{laneParents}:{})};
     // Empty boundaries in mixed root/group models may not be representable in
     // the existing lane contract. Report that fact instead of claiming fidelity.

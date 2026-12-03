@@ -11,6 +11,10 @@ export interface RenderedCell {
   source?: string;
   target?: string;
   points?: Point[];
+  fontPx?: number;
+  foreground?: string;
+  background?: string;
+  clipped?: boolean;
 }
 export interface RenderedGeometryAudit {
   stage: "viewer-cell-states";
@@ -29,6 +33,41 @@ export interface RenderedGeometryAudit {
   boundaryOverlap: string[];
   verified: boolean;
   metrics: LayoutMetrics;
+  readability: ReadabilityAudit;
+  canvasClipping: string[];
+}
+export interface ReadabilityAudit {
+  measuredLabels:number;
+  minFontPx:number|null;
+  smallText:string[];
+  lowContrast:string[];
+  unknownContrast:string[];
+  minContrast:number|null;
+}
+function luminance(hex:string|undefined):number|undefined{
+  if(!hex)return undefined;
+  let h=hex.replace(/^#/,"");
+  if(/^[0-9a-f]{3}$/i.test(h))h=[...h].map(c=>c+c).join("");
+  if(!/^[0-9a-f]{6}$/i.test(h))return undefined;
+  const rgb=[0,2,4].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+  return .2126*rgb[0]!+.7152*rgb[1]!+.0722*rgb[2]!;
+}
+export function contrastRatio(foreground:string|undefined,background:string|undefined):number|null{
+  const a=luminance(foreground),b=luminance(background);
+  return a===undefined||b===undefined?null:(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+}
+export function auditReadability(cells:readonly RenderedCell[]):ReadabilityAudit{
+  const labels=cells.filter(c=>c.text);
+  const fonts=labels.flatMap(c=>typeof c.fontPx==="number"&&Number.isFinite(c.fontPx)&&c.fontPx>0?[c.fontPx]:[]);
+  const lowContrast:string[]=[],unknownContrast:string[]=[],ratios:number[]=[];
+  for(const c of labels){
+    const ratio=contrastRatio(c.foreground,c.background);
+    if(ratio===null)unknownContrast.push(c.id);
+    else{ratios.push(ratio);if(ratio<4.5)lowContrast.push(c.id);}
+  }
+  return {measuredLabels:fonts.length,minFontPx:fonts.length?Math.min(...fonts):null,
+    smallText:labels.filter(c=>c.fontPx!==undefined&&c.fontPx<12).map(c=>c.id),
+    lowContrast,unknownContrast,minContrast:ratios.length?Math.round(Math.min(...ratios)*100)/100:null};
 }
 const EPS = 2;
 const inset = (r: Rect): Rect => ({x:r.x+EPS,y:r.y+EPS,w:Math.max(0,r.w-2*EPS),h:Math.max(0,r.h-2*EPS)});
@@ -47,7 +86,7 @@ export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedG
   const extents=[...cells.flatMap(c=>[c.box,c.text].filter((b):b is Rect=>Boolean(b)).flatMap(b=>[{x:b.x,y:b.y},{x:b.x+b.w,y:b.y+b.h}])),...paths.flat()];
   const minX=Math.min(0,...extents.map(p=>p.x)),minY=Math.min(0,...extents.map(p=>p.y));
   const bounds={x:minX,y:minY,w:Math.max(1,...extents.map(p=>p.x))-minX,h:Math.max(1,...extents.map(p=>p.y))-minY};
-  const result:RenderedGeometryAudit={metrics:measureLayout(paths,boxes,bounds),stage:"viewer-cell-states",nodes:nodes.length,edges:edges.length,edgeLabels:edges.filter(e=>e.text).length,
+  const result:RenderedGeometryAudit={metrics:measureLayout(paths,boxes,bounds),readability:auditReadability(cells),canvasClipping:cells.filter(c=>c.clipped).map(c=>c.id),stage:"viewer-cell-states",nodes:nodes.length,edges:edges.length,edgeLabels:edges.filter(e=>e.text).length,
     missingGeometry:[],edgeNode:[],edgeText:[],labelNode:[],labelLabel:[],nodeTextOverflow:[],nodeNode:[],sharedSegments:[],boundaryContainment:[],boundaryOverlap:[],verified:false};
   for(const n of nodes) {
     if(!n.box||!n.text) {result.missingGeometry.push(n.id);continue;}
@@ -95,6 +134,6 @@ export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedG
     if(a.text&&b.text&&overlap(a.text,b.text))result.labelLabel.push(a.id+":"+b.id);
     if(a.points&&b.points&&a.points.slice(1).some((p,k)=>b.points!.slice(1).some((q,l)=>sharedLength(a.points![k]!,p,b.points![l]!,q)>8)))result.sharedSegments.push(a.id+":"+b.id);
   }
-  result.verified=nodes.length>0 && [result.missingGeometry,result.edgeNode,result.edgeText,result.labelNode,result.labelLabel,result.nodeTextOverflow,result.nodeNode,result.sharedSegments,result.boundaryContainment,result.boundaryOverlap].every(a=>a.length===0);
+  result.verified=nodes.length>0 && [result.missingGeometry,result.edgeNode,result.edgeText,result.labelNode,result.labelLabel,result.nodeTextOverflow,result.nodeNode,result.sharedSegments,result.boundaryContainment,result.boundaryOverlap,result.canvasClipping].every(a=>a.length===0);
   return result;
 }

@@ -22,6 +22,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, resolve, sep } from "node:path";
@@ -49,16 +50,19 @@ export interface DrawioRenderOptions {
   viewportHeight?: number;
   /** Inspect actual viewer cell states after layout. */
   verifyGeometry?: boolean;
+  minScale?: number;
   /** Optional standalone SVG from the same viewer state. */
   svgOut?: string;
   /** Strict C4 exports reject missing or colliding rendered geometry before screenshot. */
-  expectedGeometry?: { nodes: number; edges: number; strict: boolean };
+  expectedGeometry?: { nodes: number; edges: number; strict: boolean; nodeNames?:readonly string[] };
 }
 
 export interface DrawioRenderedPng {
   width: number;
   height: number;
   geometry?: RenderedGeometryAudit;
+  viewerScale?: number;
+  svgValidation?: {width:number;height:number;visibleLabels:number;outside:string[];missingNames:string[]};
 }
 
 const VIEWER_ROUTE = "/viewer.min.js";
@@ -70,6 +74,7 @@ const STENCIL_FILES: Readonly<Record<string, string>> = {
 };
 
 const DEFAULT_VIEWPORT = { width: 2200, height: 1400 } as const;
+const MAX_VIEWPORT_PIXELS=16_000_000;
 /** Local resources resolve in milliseconds; this only caps a wedged viewer. */
 const RENDER_TIMEOUT_MS = 20_000;
 /** Grace period after the diagram SVG appears, so late stencil redraws land. */
@@ -209,22 +214,25 @@ async function readShapeFile(shapesRoot: string, relative: string): Promise<Buff
  * which happens before the div exists when the script sits in `<head>`).
  */
 function embedHtml(xml: string): string {
+  const nonce=randomBytes(18).toString("base64");
   const config = { highlight: "#0000ff", nav: false, resize: true, page: 0, xml };
   const attribute = escapeHtmlAttribute(JSON.stringify(config));
   return [
     "<!doctype html>",
     '<html><head><meta charset="utf-8"><title>drawio render</title>',
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">`,
     "<style>html,body{margin:0;padding:0;background:#ffffff;}</style>",
-    `<script>window.STENCIL_PATH=${JSON.stringify(STENCILS_ROUTE)};window.SHAPES_PATH=${JSON.stringify(SHAPES_ROUTE)};</script>`,
-    '<script>window.STYLE_PATH="/styles";</script>',
-    '<script>window.PROXY_URL="/proxy";</script>',
+    `<script nonce="${nonce}">window.STENCIL_PATH=${JSON.stringify(STENCILS_ROUTE)};window.SHAPES_PATH=${JSON.stringify(SHAPES_ROUTE)};</script>`,
+    `<script nonce="${nonce}">window.STYLE_PATH="/styles";</script>`,
+    `<script nonce="${nonce}">window.PROXY_URL="/proxy";</script>`,
     `<script src="${VIEWER_ROUTE}"></script>`,
     "</head><body>",
     `<div class="mxgraph" style="background:#ffffff;" data-mxgraph="${attribute}"></div>`,
-    "<script>",
+    `<script nonce="${nonce}">`,
     'if (typeof GraphViewer === "undefined") { document.body.setAttribute("data-render-error", "viewer.min.js did not load"); }',
     "else {",
-    '  if (typeof mxStencilRegistry !== "undefined") { mxStencilRegistry.allowEval = true; }',
+    '  if (typeof mxStencilRegistry !== "undefined") { mxStencilRegistry.allowEval = false; }',
+    '  if (typeof mxStencil !== "undefined") { mxStencil.allowEval = false; }',
     '  window.__lv24Viewers = [];',
     '  var init = GraphViewer.prototype.init;',
     '  GraphViewer.prototype.init = function(){ window.__lv24Viewers.push(this); return init.apply(this, arguments); };',
@@ -291,6 +299,8 @@ export async function renderDrawioPng(
   out: string,
   options: DrawioRenderOptions = {},
 ): Promise<DrawioRenderedPng> {
+  if(Buffer.byteLength(xml)>8*1024*1024)throw new DrawioRenderError("render XML exceeds 8 MiB");
+  if(/<!DOCTYPE\b|<!ENTITY\b/i.test(xml))throw new DrawioRenderError("DTD/entity declarations are forbidden in renderer");
   const trimmed = xml.trim();
   if (!trimmed.startsWith("<")) {
     throw new DrawioRenderError("draw.io XML must start with '<' (an <mxfile> or <mxGraphModel> element)");
@@ -300,10 +310,13 @@ export async function renderDrawioPng(
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
     throw new DrawioRenderError("viewport dimensions must be positive integers");
   }
+  if(width>8192||height>8192||width*height>MAX_VIEWPORT_PIXELS)throw new DrawioRenderError("viewport exceeds 8192 / 16 MP budget; partition the model");
 
   const server = await startAssetServer(embedHtml(trimmed));
   let browser: Browser | undefined;
   let geometry: RenderedGeometryAudit | undefined;
+  let svgValidation:DrawioRenderedPng["svgValidation"];
+  let viewerScale:number|undefined;
   try {
     browser = await launchChromium();
     const context = await browser.newContext({
@@ -327,6 +340,8 @@ export async function renderDrawioPng(
       // The first SVG paints before lazily-fetched stencil sets are applied;
       // give those late redraws a beat, then screenshot the finished element.
       await page.waitForTimeout(STENCIL_SETTLE_MS);
+      viewerScale=await page.evaluate<number|undefined>("(() => (window.__lv24Viewers||[]).find(v=>v.graph)?.graph.getView().scale)()");
+      if(options.minScale!==undefined&&(!viewerScale||viewerScale<options.minScale))throw new DrawioRenderError("viewer scale below requested native raster minimum: "+viewerScale);
       if (options.verifyGeometry || options.expectedGeometry) {
         const cells = await page.evaluate<RenderedCell[]>(RENDERED_CELLS);
         geometry = auditRenderedGeometry(cells);
@@ -342,6 +357,17 @@ export async function renderDrawioPng(
       const container = page.locator("div.mxgraph").first();
       if(options.svgOut){
         const svg=await page.evaluate<string>(EXPORT_SVG);
+        // Re-open the exported SVG in an independent document, without the
+        // draw.io viewer or external requests. Verify actual DOM bounds.
+        const standalone=await context.newPage();
+        try{
+          await standalone.setContent(`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><style>body{margin:0}</style>`+svg);
+          const {visibleText,...validation}=await standalone.evaluate<NonNullable<DrawioRenderedPng["svgValidation"]>&{visibleText:string}>(SVG_LABELS);
+          svgValidation=validation;
+          const normalized=(v:string)=>v.replace(/\s+/g," ").trim();
+          svgValidation.missingNames=(options.expectedGeometry?.nodeNames??[]).filter(name=>!normalized(visibleText).includes(normalized(name)));
+          if(!svgValidation.visibleLabels||svgValidation.outside.length||svgValidation.missingNames.length)throw new DrawioRenderError("standalone SVG bounds/labels rejected: "+JSON.stringify(svgValidation));
+        }finally{await standalone.close();}
         await writeFile(options.svgOut,svg,"utf8");
       }
       await container.screenshot({ path: out, animations: "disabled" });
@@ -354,7 +380,7 @@ export async function renderDrawioPng(
     if (!size) {
       throw new DrawioRenderError(`render did not produce a valid PNG at ${out}`);
     }
-    return {...size,...(geometry?{geometry}:{})};
+    return {...size,...(viewerScale!==undefined?{viewerScale}:{}),...(geometry?{geometry}:{}),...(svgValidation?{svgValidation}:{})};
   } finally {
     await browser?.close().catch(() => {});
     await server.close().catch(() => {});
@@ -414,6 +440,14 @@ const RENDERED_CELLS = String.raw`(() => {
   if (!viewer) throw new Error("draw.io viewer graph not available");
   const graph=viewer.graph, model=graph.getModel(), view=graph.getView();
   const scale=view.scale||1;
+  const root=graph.container.querySelector("svg");
+  const canvas=root?.getBoundingClientRect();
+  const outside=node=>{
+    if(!canvas||!canvas.width||!canvas.height||!node||!node.getBoundingClientRect)return false;
+    const b=node.getBoundingClientRect();
+    if(!b.width||!b.height)return false;
+    return b.left<canvas.left-3||b.top<canvas.top-3||b.right>canvas.right+3||b.bottom>canvas.bottom+3;
+  };
   const rect = r => r && [r.x,r.y,r.width,r.height].every(Number.isFinite)
     ? {x:r.x/scale,y:r.y/scale,w:r.width/scale,h:r.height/scale} : undefined;
   return Object.values(model.cells).flatMap(cell=>{
@@ -426,7 +460,14 @@ const RENDERED_CELLS = String.raw`(() => {
     if(!edge&&!node&&!heading&&!caption)return [];
     return [{id,kind:edge?"edge":node?"node":heading?"heading":"caption",
       ...(node||heading?{box:rect(state),parent:cell.parent?.id}:{}),
-      ...(state.text && state.text.boundingBox?{text:rect(state.text.boundingBox)}:{}),
+      ...(state.text && state.text.boundingBox?{text:rect(state.text.boundingBox),
+        fontPx:Number(state.text.size)*scale,
+        foreground:/^#[0-9a-f]{3,6}$/i.test(state.text.color||"")?state.text.color:state.style.fontColor,
+        background:(node||caption)&&state.style.fillColor&&state.style.fillColor!=="none"?state.style.fillColor:state.style.labelBackgroundColor&&state.style.labelBackgroundColor!=="none"?state.style.labelBackgroundColor:"#ffffff"}:{}),
+      clipped:outside(state.shape?.node)||Boolean(canvas&&state.text?.boundingBox&&(
+        state.text.boundingBox.x < -3 || state.text.boundingBox.y < -3 ||
+        state.text.boundingBox.x+state.text.boundingBox.width>canvas.width+3 ||
+        state.text.boundingBox.y+state.text.boundingBox.height>canvas.height+3)),
       ...(edge?{labelExpected:object?Boolean(val.getAttribute("label")):Boolean(val),source:cell.source?.id,target:cell.target?.id,
         points:(state.absolutePoints||[]).filter(Boolean).map(p=>({x:p.x/scale,y:p.y/scale}))}:{})}];
   });
@@ -449,10 +490,40 @@ const EXPORT_SVG = String.raw`(() => {
     for(const a of [...node.attributes]){
       const name=a.localName.toLowerCase(),v=a.value.trim();
       if(name.startsWith("on"))throw new Error("active SVG attribute rejected");
+      if(name==="href"&&/^data:page\/id,c4-ppr-\d+$/.test(v)){node.removeAttributeNode(a);continue;}
       if(["href","src","srcset","action","formaction","poster"].includes(name)&&v&&!v.startsWith("#")&&!/^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i.test(v))throw new Error("nonlocal SVG reference rejected");
       if(/(?:javascript\s*:|@import)/i.test(v)||/url\s*\(\s*['"]?(?!#)[^'")]+/i.test(v))throw new Error("unsafe SVG attribute");
     }
     if(node.localName==="style"&&(/@import|url\s*\(\s*['"]?(?!#)/i.test(node.textContent||"")))throw new Error("unsafe SVG stylesheet");
   }
   return new XMLSerializer().serializeToString(svg);
+})()`;
+
+// foreignObject is a full-canvas wrapper in draw.io exports. Measure the
+// painted text ranges inside it, not the transparent wrapper itself.
+const SVG_LABELS = String.raw`(() => {
+  const svg=document.querySelector("svg");
+  if(!svg)throw new Error("standalone SVG absent");
+  const bounds=svg.getBoundingClientRect();
+  if(!bounds.width||!bounds.height)throw new Error("standalone SVG has no dimensions");
+  const labels=[];
+  for(const n of svg.querySelectorAll("text,foreignObject")){
+    const value=n.textContent?.trim();if(!value)continue;
+    let rects=[];
+    if(n.localName==="foreignObject"){
+      const walker=document.createTreeWalker(n,NodeFilter.SHOW_TEXT);
+      for(let t=walker.nextNode();t;t=walker.nextNode()){
+        if(!t.textContent?.trim())continue;
+        const range=document.createRange();range.selectNodeContents(t);
+        rects.push(...range.getClientRects());
+      }
+    }else rects=[...n.getClientRects()];
+    rects=rects.filter(b=>b.width>0&&b.height>0);
+    if(rects.length)labels.push({value,rects});
+  }
+  const outside=[];
+  for(const [i,label] of labels.entries()){
+    if(label.rects.some(b=>b.left<bounds.left-3||b.top<bounds.top-3||b.right>bounds.right+3||b.bottom>bounds.bottom+3))outside.push("label:"+i);
+  }
+  return {width:bounds.width,height:bounds.height,visibleLabels:labels.length,outside,missingNames:[],visibleText:labels.map(l=>l.value).join(" ")};
 })()`;
