@@ -413,9 +413,9 @@ export function buildServer(runtime: Runtime): McpServer {
   server.registerTool("diagram_c4_split",{
     title:"Partition a large C4 view",
     description:"Partition relationships exactly once, retain endpoint context and ACL, return bounded pages and coverage inventory. No file writes.",
-    inputSchema:{model:c4ModelSchema,maxNodes:z.number().int().min(2).max(100).optional(),maxEdges:z.number().int().min(1).max(200).optional(),includeOverview:z.boolean().optional()}
-  },async({model,maxNodes,maxEdges,includeOverview})=>{
-    try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{}),...(includeOverview!==undefined?{includeOverview}:{})}));}catch(error){return fail(error);}
+    inputSchema:{model:c4ModelSchema,maxNodes:z.number().int().min(2).max(100).optional(),maxEdges:z.number().int().min(1).max(200).optional(),includeOverview:z.boolean().optional(),contextPacking:z.enum(["separate","affinity"]).optional()}
+  },async({model,maxNodes,maxEdges,includeOverview,contextPacking})=>{
+    try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{}),...(includeOverview!==undefined?{includeOverview}:{}),...(contextPacking!==undefined?{contextPacking}:{})}));}catch(error){return fail(error);}
   });
 
   server.registerTool("diagram_c4_views",{

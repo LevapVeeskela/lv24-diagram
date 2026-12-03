@@ -48,3 +48,19 @@ test("indexed document passes actual strict PNG rendering",{skip:!chromiumAvaila
   assert.equal(result.quality.renderedGeometryVerified,true);
   assert.equal(result.pages.length,3);
 });
+
+test("affinity context packing reuses existing capacity without inventing links",()=>{
+ const m:C4Model={title:"Affinity",kind:"DD",nodes:[
+ {id:"a",kind:"system",name:"A",lane:"VM"},{id:"b",kind:"system",name:"B",lane:"VM"},
+ {id:"c",kind:"annotation",name:"Note",lane:"VM"},{id:"d",kind:"component",name:"D",lane:"Other"}],
+ edges:[{from:"a",to:"b",ref:"E1",access:{modes:["R"],evidence:"observed"}}]};
+ const before=splitC4(m,{maxNodes:3,maxEdges:1}),after=splitC4(m,{maxNodes:3,maxEdges:1,contextPacking:"affinity"});
+ const p=after.documents.flatMap(d=>d.pages);
+ assert.equal(after.optimization.packedIsolated,1);
+ assert.equal(after.coverage.pages,before.coverage.pages);
+ assert.equal(after.coverage.nodes,4);
+ assert.deepEqual(p.flatMap(v=>v.edges),m.edges);
+ assert.deepEqual(p[0]!.nodes.map(n=>n.id),["a","b","c"]);
+ assert.deepEqual(p[1]!.nodes.map(n=>n.id),["d"]);
+ assert.deepEqual(after,splitC4(m,{maxNodes:3,maxEdges:1,contextPacking:"affinity"}));
+});

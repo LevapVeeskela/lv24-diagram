@@ -92,3 +92,25 @@ test("literal multiline metadata is not normalized by XML attribute parsing",()=
  assert.equal(d.summary.edges.changed,0);
  assert.match(xml,/&#10;/);
 });
+
+test("unresolved source lines retain explicit terminals and coordinates without creating ACL",()=>{
+ const xml='<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+
+ '<object id="a" c4Name="A" c4Kind="system"><mxCell vertex="1" parent="1"/></object>'+
+ '<object id="b" c4Name="B" c4Kind="system"><mxCell vertex="1" parent="1"/></object>'+
+ '<mxCell id="free" edge="1" parent="1" source="a" style="endArrow=classicThin"><mxGeometry relative="1"><mxPoint x="100" y="200" as="targetPoint"/></mxGeometry></mxCell>'+
+ '<mxCell id="plain" edge="1" parent="1" source="a" target="b" style="edgeStyle=orthogonalEdgeStyle"/>'+
+ '<mxCell id="direct" edge="1" parent="1" source="a" target="b" style="endArrow=classicThin"/>'+
+ '<mxCell edge="1" parent="1" source="b" target="a" style="endArrow=classicThin"/>'+
+ '</root></mxGraphModel>';
+ const r=importC4Drawio(xml,true);
+ assert.equal(r.complete,false);
+ assert.equal(r.document.pages[0]!.edges.length,1);
+ assert.equal(r.sourceCoverage[0]!.edges,4);
+ assert.equal(r.unresolvedRelationships.length,3);
+ const free=r.unresolvedRelationships.find(x=>x.sourceId==="free")!;
+ assert.equal(free.reason,"missing-terminal");assert.deepEqual(free.targetPoint,{x:100,y:200});
+ assert.equal(free.sourceCell,"a");assert.equal(free.targetCell,undefined);
+ assert.equal(r.unresolvedRelationships.find(x=>x.sourceId==="plain")!.reason,"unclassified-connection");
+ assert.equal(r.unresolvedRelationships.filter(x=>x.reason==="missing-id").length,1);
+ assert.ok(r.document.pages[0]!.edges.every(e=>!e.access));
+});

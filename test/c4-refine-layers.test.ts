@@ -37,7 +37,8 @@ test("render-driven refinement preserves coverage when budget runs out",{skip:!c
  assert.equal(result.verifiedVolumes.length,0);
 });
 test("accepted refined volume contains exact audited XML and full ACL metadata",{skip:!chromiumAvailable()},async()=>{
- const result=await refineC4(model,{maxEdges:1,maxChecks:3,maxCrossings:0});
+ const result=await refineC4(model,{maxEdges:1,maxChecks:3,maxCrossings:0,verifySvg:true,verifyRoundTrip:true});
+ assert.equal(result.verifySvg,true);assert.equal(result.verifyRoundTrip,true);
  assert.equal(result.complete,true);
  assert.equal(result.verifiedVolumes.length,1);
  const parsed=importC4Drawio(result.verifiedVolumes[0]!.xml);

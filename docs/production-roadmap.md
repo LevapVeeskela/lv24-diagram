@@ -56,3 +56,11 @@ Open release gates: review high-crossing dense pages and broader render corpus, 
 - Optional footer-style boundaries are tested in actual rendering and round-trip. The three-view local control document passed strict rendering and preserved 28 nodes, 28 relationships and 11 boundaries with zero import warnings. Footer styling is not unconditionally better for crossings; keep it opt-in.
 
 Remaining: exact direct boundary-endpoint representation without proxies, faithful deployment boundary metadata and annotations, unsupported stencil mapping, full reference-informed rendering and human visual acceptance, broader dense corpus, desktop navigation validation, live Confluence compatibility when authorized, updated CI and final merge/release. The original source is authoritative; a partial projection is not a verified AS-IS or pixel-identical reproduction.
+
+## Progress checkpoint (V12)
+
+- Prior commit bdb0379 CI passed Windows and Linux.
+- Add explicit unresolved relationship inventory: preserve free-line coordinates and explicit terminals without guessing missing endpoints or relationship semantics.
+- Add opt-in affinity context packing, additional edge-free grid candidates, cached port occupancy penalties, and optional SVG/semantic round-trip checks in render-driven refinement. Correct refinement of failed one-edge pages with excess isolated context.
+- Full private projected corpus: first pass 26/27 pages clear, one native viewport rejection; nine pages exceeded the configured crossing target. Expanded candidate search resolved the viewport failure and reduced several crossing counts. Five remaining dense pages were subdivided into ten accepted pages. Final assembly of exact previously audited XML: 32 pages, maximum seven crossings, all projected source nodes/relationships/boundary metadata reconciled, no duplicated source relationship. This is a complete render audit of the partitioned semantic projection, not pixel parity or recovery of unspecified source lines. Private inputs and outputs remain local.
+- Local full suite 153 passed, zero skipped. Remaining: monolithic C2/DD layout and human visual acceptance; direct desktop navigation verification; live authorized Confluence compatibility; unresolved-line human review; final CI and merge/release.

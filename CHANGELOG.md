@@ -217,3 +217,6 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add native relationship visibility layers, audited toggles and stable source-cell identities.
 - Add opt-in reference projection, footer boundaries, reference markers and explicit boundary endpoint proxies; preserve unknown lifecycle.
 - Correct horizontal broker connection coordinates; reject aliased output paths and require loopback render session authentication.
+
+- Add explicit unresolved source relationship inventory, optional context-affinity packing, compact edge-free layout candidates and cached routing port occupancy.
+- Add opt-in SVG and semantic round-trip gates to actual render-driven refinement; subdivide rejected one-edge pages containing excess context.

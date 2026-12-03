@@ -93,8 +93,13 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
   const heap:State[]=[];
   const push=(s:State)=>{let i=heap.push(s)-1;while(i){const p=(i-1)>>1;if(heap[p]!.f<=s.f)break;heap[i]=heap[p]!;i=p;}heap[i]=s;};
   const pop=()=>{const first=heap[0]!,last=heap.pop()!;if(heap.length){let i=0;while(2*i+1<heap.length){let j=2*i+1;if(j+1<heap.length&&heap[j+1]!.f<heap[j]!.f)j++;if(heap[j]!.f>=last.f)break;heap[i]=heap[j]!;i=j;}heap[i]=last;}return first;};
-  const portPenalty=(p:Point)=>used.reduce((n,path)=>
-    n+(same(path[0]!,p)||same(path[path.length-1]!,p)?240:0),0);
+  const portUse=new Map<string,number>();
+  const portKey=(p:Point)=>p.x+","+p.y;
+  for(const path of used){
+    if(!path.length)continue;
+    for(const key of new Set([portKey(path[0]!),portKey(path[path.length-1]!)]))portUse.set(key,(portUse.get(key)??0)+240);
+  }
+  const portPenalty=(p:Point)=>portUse.get(portKey(p))??0;
   const heuristic=(p:Point)=>Math.min(...tp.map(t=>length(p,t.outer)+portPenalty(t.point)));
   const best=new Map<number,number>();
   const offer=(s:State)=>{const key=s.i*3+s.dir;if((best.get(key)??Infinity)<=s.g)return;best.set(key,s.g);push(s);};

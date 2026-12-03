@@ -373,10 +373,10 @@ async function commandC4Diff(args:CliArgs):Promise<number>{
 
 async function commandC4Split(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out"),model=flagString(args,"model");
-  if(!input||!out){console.error("usage: c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N] [--overview] [--model <volume.json>]");return 2;}
+  if(!input||!out){console.error("usage: c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N] [--pack-context] [--overview] [--model <volume.json>]");return 2;}
   try{
     distinctPaths([input],[out,...(model?[model]:[])]);
-    const result=splitC4(await selectC4Page(input,flagString(args,"page")),{maxNodes:Number(flagString(args,"max-nodes")??20),maxEdges:Number(flagString(args,"max-edges")??30),includeOverview:flagBoolean(args,"overview")});
+    const result=splitC4(await selectC4Page(input,flagString(args,"page")),{maxNodes:Number(flagString(args,"max-nodes")??20),maxEdges:Number(flagString(args,"max-edges")??30),includeOverview:flagBoolean(args,"overview"),contextPacking:flagBoolean(args,"pack-context")?"affinity":"separate"});
     await writeJson(out,result);
     if(model){
       const docs=result.indexedDocuments??result.documents;
@@ -388,12 +388,12 @@ async function commandC4Split(args:CliArgs):Promise<number>{
 }
 async function commandC4Refine(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out");
-  if(!input||!out){console.error("usage: c4-refine --in model.json --out report.json [--page N] [--max-nodes N] [--max-edges N] [--max-crossings N] [--max-checks N]");return 2;}
+  if(!input||!out){console.error("usage: c4-refine --in model.json --out report.json [--page N] [--max-nodes N] [--max-edges N] [--max-crossings N] [--max-checks N] [--pack-context] [--verify-svg] [--verify-round-trip]");return 2;}
   try{
     distinctPaths([input],[out]);
     const result=await refineC4(await selectC4Page(input,flagString(args,"page")),{
-      maxNodes:Number(flagString(args,"max-nodes")??18),maxEdges:Number(flagString(args,"max-edges")??24),
-      maxCrossings:Number(flagString(args,"max-crossings")??8),maxChecks:Number(flagString(args,"max-checks")??40)});
+      maxNodes:Number(flagString(args,"max-nodes")??18),maxEdges:Number(flagString(args,"max-edges")??24),contextPacking:flagBoolean(args,"pack-context")?"affinity":"separate",
+      maxCrossings:Number(flagString(args,"max-crossings")??8),maxChecks:Number(flagString(args,"max-checks")??40),verifySvg:flagBoolean(args,"verify-svg"),verifyRoundTrip:flagBoolean(args,"verify-round-trip")});
     await writeJson(out,result);
     console.log(JSON.stringify({report:resolve(out),complete:result.complete,checks:result.checks,subdivisions:result.subdivisions,coverage:result.coverage}));
     return result.complete?0:1;
@@ -648,7 +648,7 @@ function usage(): string {
     "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial] [--reference-profile]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
-    "  lv24-diagram c4-refine --in model.json --out report.json [--max-crossings N] [--max-checks N]",
+    "  lv24-diagram c4-refine --in model.json --out report.json [--max-crossings N] [--max-checks N] [--pack-context] [--verify-svg] [--verify-round-trip]",
     "  lv24-diagram c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--model view.json]",
     "  lv24-diagram visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>]",
     "  lv24-diagram confluence-read --page ID --base-url HTTPS_URL --out FILE [--attachment EXACT_NAME] [--user LOGIN]",

@@ -56,6 +56,12 @@ function inferKind(style:Map<string,string>):C4Node["kind"]|undefined {
   return candidates.length===1?candidates[0]:undefined;
 }
 interface Warning {page:number;cell?:string;severity:"inferred"|"loss";message:string}
+interface UnresolvedRelationship {
+  page:number; sourceId:string; reason:"missing-terminal"|"unsupported-terminal"|"unclassified-connection"|"missing-id";
+  sourceCell?:string; targetCell?:string; parentCell?:string;
+  sourcePoint?:{x:number;y:number}; targetPoint?:{x:number;y:number};
+  direction:"explicit-arrow"|"unspecified"; metadata:Record<string,string>;
+}
 interface Cell {id:string; attrs:Record<string,string>; cell:Xml; raw:Xml}
 const textFields={c4Description:"description",c4Summary:"summary",c4Type:"type",c4Technology:"technology",c4Instances:"instances",c4Specifications:"specifications",c4Num:"num"} as const;
 const edgeFields={c4Ref:"ref",c4SourceId:"sourceId",c4Name:"name",c4Technology:"technology",c4Format:"format",c4Route:"route",c4Numbers:"numbers"} as const;
@@ -69,6 +75,7 @@ export function importC4Drawio(xml:string,referenceProfile=false){
   if(!pages.length||pages.length>12)throw new Error("expected 1–12 draw.io pages");
   const warnings:Warning[]=[];let decodedSize=0;
   const sourceCoverage:{page:number;vertices:number;edges:number;boundaryIds:string[];nodeIds:string[];edgeIds:string[];boundaryProxyIds:string[]}[]=[];
+  const unresolvedRelationships:UnresolvedRelationship[]=[];
   const inventories: {page:number;graph:Xml}[]=[];
   const models=pages.map((page,i):C4Model=>{
     const pageNo=i+1,graph=page.tag==="mxGraphModel"?page:graphOf(page);
@@ -88,7 +95,7 @@ export function importC4Drawio(xml:string,referenceProfile=false){
       if(!id){
         // Older native exports omitted IDs on legend and number captions.
         // Anonymous IDs are inventory-only and never become semantic IDs.
-        if(!isLegacy && !attrs.c4Decoration){warn("loss","cell has no stable id");return [];}
+        if(!isLegacy && !attrs.c4Decoration){warn("loss","cell has no stable id");if(cell.attrs.edge!=="1")return [];}
         id="@anonymous:"+index;anonymous.add(id);
       }
       return [{id,attrs,cell,raw}];
@@ -268,16 +275,32 @@ export function importC4Drawio(xml:string,referenceProfile=false){
       }
     }
     const nodeIds=new Set(nodes.map(n=>n.id));
+    const recordUnresolved=(c:Cell,reason:UnresolvedRelationship["reason"])=>{
+      const a=c.cell.attrs,style=referenceStyle(a.style??"");
+      const geometry=c.cell.children.find(x=>x.tag==="mxGeometry");
+      const point=(key:string)=>{
+        const p=geometry?.children.find(x=>x.tag==="mxPoint"&&x.attrs.as===key)?.attrs;
+        if(!p||p.x===undefined||p.y===undefined)return undefined;
+        const x=Number(p.x),y=Number(p.y);
+        return Number.isFinite(x)&&Number.isFinite(y)?{x,y}:undefined;
+      };
+      const sourcePoint=point("sourcePoint"),targetPoint=point("targetPoint");
+      unresolvedRelationships.push({page:pageNo,sourceId:c.id,reason,
+        ...(a.source?{sourceCell:a.source}:{}),...(a.target?{targetCell:a.target}:{}),...(a.parent?{parentCell:a.parent}:{}),
+        ...(sourcePoint?{sourcePoint}:{}),...(targetPoint?{targetPoint}:{}),
+        direction:style.get("endArrow")==="classicThin"?"explicit-arrow":"unspecified",
+        metadata:Object.fromEntries(Object.entries(c.attrs).filter(([key])=>Object.hasOwn(edgeFields,key)||["c4Access","c4Evidence","c4Restriction","c4Interaction"].includes(key)))});
+    };
     for(const c of cells){
       if(c.cell.attrs.edge!=="1")continue;
-      if(anonymous.has(c.id)){warn("loss","semantic edge missing stable id",c.id);continue;}
+      if(anonymous.has(c.id)){warn("loss","semantic edge missing stable id",c.id);recordUnresolved(c,"missing-id");continue;}
       const rawSource=c.cell.attrs.source,rawTarget=c.cell.attrs.target;
       const source=rawSource?endpointCells.get(rawSource)?.id??rawSource:undefined;
       const target=rawTarget?endpointCells.get(rawTarget)?.id??rawTarget:undefined;
-      if(!source||!target||!nodeIds.has(source)||!nodeIds.has(target)){warn("loss","edge endpoint missing or unsupported",c.id);continue;}
+      if(!source||!target||!nodeIds.has(source)||!nodeIds.has(target)){warn("loss","edge endpoint missing or unsupported",c.id);recordUnresolved(c,!source||!target?"missing-terminal":"unsupported-terminal");continue;}
       const c4=Object.keys(c.attrs).some(k=>k.startsWith("c4"));
       const plainReferenceEdge=referenceProfile&&!c4&&!c.attrs.value&&referenceStyle(c.cell.attrs.style??"").get("endArrow")==="classicThin";
-      if(!c4&&!plainReferenceEdge){warn("loss","non-C4 edge; retained in inventory only",c.id);continue;}
+      if(!c4&&!plainReferenceEdge){warn("loss","non-C4 edge; retained in inventory only",c.id);recordUnresolved(c,"unclassified-connection");continue;}
       if(plainReferenceEdge)warn("inferred","unlabelled directed connection; no ACL inferred",c.id);
       const e:C4Edge={from:source,to:target,...(referenceProfile?{sourceId:c.id}:{})};
       for(const [attr,key] of Object.entries(edgeFields))if(c.attrs[attr])Object.assign(e,{[key]:c.attrs[attr]});
@@ -317,5 +340,5 @@ export function importC4Drawio(xml:string,referenceProfile=false){
     return result;
   });
   const document:C4Document={title:root.attrs.c4DocumentTitle??root.attrs.name??models[0]!.title,pages:models};
-  return {document,warnings,complete:!warnings.some(w=>w.severity==="loss"),sourceSha256:createHash("sha256").update(xml).digest("hex"),inventory:inventories,sourceCoverage};
+  return {document,warnings,complete:!warnings.some(w=>w.severity==="loss"),sourceSha256:createHash("sha256").update(xml).digest("hex"),inventory:inventories,sourceCoverage,unresolvedRelationships};
 }

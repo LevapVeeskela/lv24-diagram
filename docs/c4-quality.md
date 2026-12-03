@@ -158,3 +158,17 @@ The strict viewer audit verifies boundary attachment coordinates as well as rout
 ## Additional hardening
 
 C4 CLI checks canonical paths and existing filesystem identity to reject hardlink/junction/symlink aliasing of inputs and outputs. This preflight does not eliminate concurrent filesystem races. The temporary loopback renderer requires a random per-session request token and GET; Playwright adds it only for requests to the exact local origin. These measures supplement, not replace, host isolation. No live corporate credentials are needed for local reference files.
+
+## Context packing and full-corpus acceptance
+
+The opt-in `c4-split --pack-context` / MCP `contextPacking: "affinity"` reuses spare node capacity for isolated elements sharing a declared boundary or ancestor with a page. This is context placement, not inference of a relationship. The default separate packing remains available. Render-driven refinement can split a failed page even when it has only one relationship and excess isolated context. Edge-free optimized layouts consider additional nested grid arrangements; explicit columns/adaptive and single-candidate budgets remain respected.
+
+The import report exposes `unresolvedRelationships` separately from semantic edges. It includes source cell ID, explicit source/target IDs when present, parent cell, explicit source/target points (in the source cell's coordinate space), recognized source metadata and reason. An arrow style is not proof of an architectural relationship. Lines with missing endpoints, missing IDs or unclassified styles are not guessed or included in ACL. Review the original inventory to resolve them.
+
+For stricter local acceptance, use:
+
+```powershell
+lv24-diagram c4-refine --in model.json --out refinement.json --pack-context --max-crossings 8 --max-checks 40 --verify-svg --verify-round-trip
+```
+
+The two verification flags are opt-in. SVG is audited in its own document, and the semantic verification compares the generated XML with the candidate model, including explicitly provided lifecycle values, without guessing missing metadata. An ambiguous relationship identity cannot pass round-trip verification. Accepted volumes retain the exact audited geometry. These checks certify the projection, not the completeness or correctness of the original architecture. Crossing caps are readability proxies, not a guarantee of human visual acceptance. Where a larger page is still too dense, partitioning may increase page count.

@@ -291,6 +291,7 @@ interface LayoutVariant {
   name: string;
   groupColumns?: number;
   nodeColumns?: number;
+  childColumns?: number;
   order?: "degree" | "flow";
   gap?: number;
   crossingPenalty?: number;
@@ -356,6 +357,11 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
       model.edges.length>=18?{name:"disjoint-crossing-aware",graphOrder:true,order:"degree",routeOrder:"longest",crossingPenalty:450,avoidShared:true}:{name:"graph-wide",graphOrder:true,nodeColumns:2,groupColumns:Math.min(3,Math.max(1,groups))},
       {name:"disjoint",graphOrder:true,order:"flow",routeOrder:"longest",crossingPenalty:100,avoidShared:true},
       {name:"disjoint-wide",gap:260,graphOrder:true,routeOrder:"longest",crossingPenalty:100,avoidShared:true});
+  }
+  if(model.layout!=="columns"&&model.layout!=="adaptive"&&!model.edges.length&&model.nodes.length>8){
+    variants.push({name:"compact-context-2",nodeColumns:2,groupColumns:2,childColumns:2,gap:100},
+      {name:"compact-context-3",nodeColumns:3,groupColumns:3,childColumns:3,gap:100},
+      {name:"compact-context-4",nodeColumns:4,groupColumns:4,childColumns:4,gap:100});
   }
   const automatic=model.nodes.length<=30&&model.edges.length<=60?(model.edges.length>=18?12:8):model.nodes.length<=80&&model.edges.length<=120?3:1;
   const budget=Math.min(variants.length,model.layoutBudget??automatic);
@@ -577,10 +583,10 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
     const children=(l:LaneCell)=>lanes.filter(c=>c.parent===l.id);
     const size=(lane:LaneCell)=>{
       const rawKids=children(lane);
-      const kids=arrange(rawKids,adaptive?Math.min(2,Math.max(1,rawKids.length)):1);
+      const kids=arrange(rawKids,adaptive?Math.min(variant.childColumns??2,Math.max(1,rawKids.length)):1);
       for(const child of kids)size(child);
       if(!kids.length)return;
-      const childColumns=adaptive?Math.min(kids.length,2):1;
+      const childColumns=adaptive?Math.min(kids.length,variant.childColumns??2):1;
       const directBottom=Math.max(model.boundaryStyle==="footer"?titleHeight:Math.max(titleHeight,boundaryCaptionHeight(model,lane.name,lane.w)+32),...(direct.get(lane.id)??[]).map(n=>n.y+nodeDimensions(model,n.node).h+MARGIN));
       const widths=Array.from({length:childColumns},(_,col)=>Math.max(...kids.filter((_,i)=>i%childColumns===col).map(l=>l.w)));
       const heights=Array.from({length:Math.ceil(kids.length/childColumns)},(_,row)=>Math.max(...kids.slice(row*childColumns,(row+1)*childColumns).map(l=>l.h)));

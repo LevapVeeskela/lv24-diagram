@@ -2,7 +2,7 @@ import { validateModel } from "./c4ppr.js";
 import type { C4Document,C4Model } from "./c4ppr-types.js";
 
 import { optimizePartitions, type Part } from "./partition-search.js";
-export interface SplitOptions { maxNodes?:number; maxEdges?:number; includeOverview?:boolean }
+export interface SplitOptions { maxNodes?:number; maxEdges?:number; includeOverview?:boolean; contextPacking?:"separate"|"affinity" }
 
 /** Partition relationships exactly once, duplicating endpoint context only as
  * needed. Coverage indexes use original source positions, not guessed refs. */
@@ -14,6 +14,7 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
   if(model.nodes.some(n=>n.pageLink!==undefined))throw new Error("split of linked pages requires removing or remapping existing page links");
   if(!model.nodes.length)throw new Error("cannot split an empty architecture");
   if(model.nodes.length>5000||model.edges.length>20000)throw new Error("split input exceeds 5000 nodes / 20000 edges");
+  if(options.contextPacking!==undefined&&!["separate","affinity"].includes(options.contextPacking))throw new Error("invalid context packing");
   const nodes=new Map(model.nodes.map(n=>[n.id,n]));
   const lanes=[...new Set([...(model.lanes??[]),...model.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent]),...(model.boundaryMetadata??[]).map(m=>m.lane)])];
   const laneOrder=new Map(lanes.map((name,i)=>[name,i]));
@@ -29,7 +30,31 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
   let current:Part={ids:new Set(),edgeIndices:[]};
   const flush=()=>{if(current.ids.size){parts.push(current);current={ids:new Set(),edgeIndices:[]};}};
   const covered=new Set(parts.flatMap(p=>[...p.ids]));
-  for(const n of model.nodes)if(!covered.has(n.id)){
+  // Reuse existing capacity for isolated nodes only if the page already
+  // contains their exact boundary or an ancestor. This is context placement,
+  // never a newly inferred relationship or deployment.
+  const lineage=(lane:string|undefined)=>{
+    const out:string[]=[];
+    while(lane){out.push(lane);lane=parent.get(lane);}
+    return out;
+  };
+  const pageContext=parts.map(p=>new Set([...p.ids].flatMap(id=>lineage(group(id)))));
+  let packedIsolated=0;
+  const isolated=model.nodes.filter(n=>!covered.has(n.id));
+  if(options.contextPacking==="affinity")isolated.sort((a,b)=>order(a.id)-order(b.id));
+  for(const n of isolated){
+    if(options.contextPacking==="affinity"&&n.lane){
+      const path=lineage(n.lane);
+      let best=-1,bestScore=-Infinity;
+      for(const [i,p] of parts.entries()){
+        if(p.ids.size>=maxNodes)continue;
+        const affinity=path.findIndex(l=>pageContext[i]!.has(l));
+        if(affinity<0)continue;
+        const score=(path.length-affinity)*1000-p.ids.size;
+        if(score>bestScore){best=i;bestScore=score;}
+      }
+      if(best>=0){parts[best]!.ids.add(n.id);path.forEach(l=>pageContext[best]!.add(l));packedIsolated++;continue;}
+    }
     if(current.ids.size>=maxNodes)flush();
     current.ids.add(n.id);
   }
@@ -72,7 +97,7 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
     slice.forEach((_,j)=>indexedNavigation.push({page:i+j+1,volume,localPage:j+2}));
     indexedDocuments.push({title:model.title+" — indexed volume "+volume,pages:[overview,...slice]});
   }
-  return {documents,...(options.includeOverview?{indexedDocuments,indexedNavigation}:{}),optimization:{strategy:search.strategy,baseline:search.baseline,candidates:search.candidates},navigation,coverage:{nodes:model.nodes.length,edges:model.edges.length,pages:views.length,volumes:documents.length,
+  return {documents,...(options.includeOverview?{indexedDocuments,indexedNavigation}:{}),optimization:{strategy:search.strategy,baseline:search.baseline,candidates:search.candidates,contextPacking:options.contextPacking??"separate",packedIsolated},navigation,coverage:{nodes:model.nodes.length,edges:model.edges.length,pages:views.length,volumes:documents.length,
     nodeInstances:parts.reduce((n,p)=>n+p.ids.size,0),duplicatedNodeInstances:parts.reduce((n,p)=>n+p.ids.size,0)-model.nodes.length,
     originalBoundaries:lanes,originalHierarchy:model.laneParents??[],emptyOrUnusedBoundaries:lanes.filter(l=>!usedLanes.has(l)),
     nodePages:model.nodes.map(n=>({id:n.id,primary:primary.get(n.id),pages:parts.flatMap((p,i)=>p.ids.has(n.id)?[i+1]:[])})),
