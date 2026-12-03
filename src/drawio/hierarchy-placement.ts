@@ -1,8 +1,9 @@
+import { optimizeShelf } from "./placement-search.js";
 import type { C4Model,C4Node } from "./c4ppr-types.js";
 import type { Rect } from "./orthogonal.js";
 import type { ExternalPlacement } from "./elk-placement.js";
 
-export interface HierarchyOptions {aspect:number;gap:number;order:"affinity"|"source"}
+export interface HierarchyOptions {aspect:number;gap:number;order:"affinity"|"source"|"crossing"}
 interface Item {
   key:string; node?:C4Node; lane?:string; children:Item[]; parent?:Item;
   x:number;y:number;w:number;h:number;
@@ -81,6 +82,16 @@ export function hierarchyPlacement(model:C4Model,options:HierarchyOptions,
       const ratio=Math.max(1,w)/Math.max(1,h);
       const score=w*h+wire*80+Math.max(1,w*h)*.12*Math.abs(Math.log(ratio/aspect));
       if(!winner||score<winner.score)winner={w,h,score,positions};
+    }
+    if(order==="crossing"&&ordered.length<=80){
+      const indices=new Map(ordered.map((c,i)=>[c,i]));
+      const links=ordered.flatMap((c,i)=>[...(weights.get(c)??[])].flatMap(([other,weight])=>{
+        const j=indices.get(other);return j!==undefined&&j>i?[{a:i,b:j,weight}]:[];
+      }));
+      if(links.length&&links.length<=160){
+        const optimized=optimizeShelf(ordered,links,aspect,gap);
+        winner={w:optimized.w,h:optimized.h,score:optimized.score,positions:optimized.positions};
+      }
     }
     const packed=winner!,isRoot=container===root,pad=isRoot?40:58;
     const w=Math.max(isRoot?1:280,packed.w+2*pad);

@@ -6,6 +6,7 @@ import { elkPlacement } from "./elk-placement.js";
 import type { C4Document, C4Model } from "./c4ppr-types.js";
 import { renderDrawioPng, RenderedGeometryRejected, type DrawioRenderOptions, type DrawioRenderedPng } from "./render.js";
 
+import {repairRenderedRoute} from "./render-route-repair.js";
 import {repairRenderedLabels} from "./render-repair.js";
 
 interface PreparedPage {
@@ -96,7 +97,8 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
             catch(error){
               if(!(error instanceof RenderedGeometryRejected)||page.layout!=="corporate"||(page.layoutBudget??0)<15||repaired>=2||repairAttempts>=8)throw error;
               repairAttempts++;
-              const repair=repairRenderedLabels(candidate.xml,error.cells,error.audit);
+              const repair=repairRenderedLabels(candidate.xml,error.cells,error.audit)??
+                ((page.layoutBudget??0)>=19&&error.translation?repairRenderedRoute(candidate.xml,error.cells,error.audit,error.translation):undefined);
               if(!repair)throw error;
               candidate={...candidate,xml:repair.xml,variant:original.variant+"+render-repair"};
               repaired++;

@@ -382,7 +382,9 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
     {name:"corporate-joint-ripup",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true},
     {name:"corporate-joint-ripup-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true},
     {name:"corporate-joint-ripup-legend",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
-    {name:"corporate-joint-ripup-legend-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true}
+    {name:"corporate-joint-ripup-legend-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
+    {name:"corporate-joint-crossing",hierarchy:{aspect:1.2,gap:160,order:"crossing"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
+    {name:"corporate-joint-crossing-wide",hierarchy:{aspect:1.8,gap:220,order:"crossing"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true}
   ]:[BASE_VARIANT];
   if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
     variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
@@ -713,7 +715,7 @@ export function validateModel(model: C4PprModel): void {
     throw new C4PprError("model.nodes and model.edges must be arrays");
   }
   if(model.layout!==undefined&&!["columns","adaptive","optimized","corporate"].includes(model.layout))throw new C4PprError("unknown layout profile");
-  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>18))throw new C4PprError("layoutBudget must be 1–18");
+  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>20))throw new C4PprError("layoutBudget must be 1–20");
   const ids = new Set<string>();
   for (const node of model.nodes) {
     if (typeof node.id !== "string" || node.id === "") {

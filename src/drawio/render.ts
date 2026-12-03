@@ -39,7 +39,7 @@ export class DrawioRenderError extends Error {
 }
 
 export class RenderedGeometryRejected extends DrawioRenderError {
-  constructor(readonly audit:RenderedGeometryAudit,readonly cells:RenderedCell[]){
+  constructor(readonly audit:RenderedGeometryAudit,readonly cells:RenderedCell[],readonly translation?:{x:number;y:number}){
     super("rendered geometry rejected: "+JSON.stringify(audit));
     this.name="RenderedGeometryRejected";
   }
@@ -370,7 +370,8 @@ export async function renderDrawioPng(
           geometry.verified=false;
         }
         if(expected?.strict && !geometry.verified) {
-          throw new RenderedGeometryRejected(geometry,cells);
+          const translation=await page.evaluate<{x:number;y:number}|undefined>("(() => {const t=(window.__lv24Viewers||[]).find(v=>v.graph)?.graph.getView().translate;return t?{x:t.x,y:t.y}:undefined;})()");
+          throw new RenderedGeometryRejected(geometry,cells,translation);
         }
       }
       const container = page.locator("div.mxgraph").first();
