@@ -1,5 +1,6 @@
 /** Deterministic, obstacle-aware orthogonal routing for diagram coordinates. */
 import { labelAssociation } from "./label-association.js";
+import { channelDeviation,type ChannelSlot } from "./channel-capacity.js";
 import { routingChannels } from "./routing-channels.js";
 import { buildObstacleGrid } from "./obstacle-grid.js";
 export interface Point { x: number; y: number }
@@ -46,7 +47,7 @@ function ports(r:Rect,dense=false){
   }));
 }
 /** Routes use a rectangular visibility grid and A*; no segment may penetrate any node. */
-export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = [], crossingPenalty=0,avoidShared=false,preferred?:{source:Point;target:Point},channels=false): RoutedEdge | undefined {
+export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = [], crossingPenalty=0,avoidShared=false,preferred?:{source:Point;target:Point},channels=false,slot?:ChannelSlot): RoutedEdge | undefined {
   const padded = obstacles.map(r=>({x:r.x-PAD,y:r.y-PAD,w:r.w+2*PAD,h:r.h+2*PAD}));
   const validPorts = (rect: Rect) => ports(rect,avoidShared||Boolean(preferred)).filter(p =>
     obstacles.every((r,i)=>r===rect || (!segmentHitsRect(p.point,p.outer,r) &&
@@ -56,8 +57,8 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
   if(!sp.length||!tp.length)return undefined;
   const extra=avoidShared?used.flatMap(p=>p):[];
   const tracks=channels?routingChannels(source,target):{xs:[],ys:[]};
-  const xs=[...new Set([...tracks.xs,...extra.flatMap(p=>[p.x-10,p.x+10]),...padded.flatMap(r=>[r.x,r.x+r.w]),...sp.map(p=>p.outer.x),...tp.map(p=>p.outer.x)])].sort((a,b)=>a-b);
-  const ys=[...new Set([...tracks.ys,...extra.flatMap(p=>[p.y-10,p.y+10]),...padded.flatMap(r=>[r.y,r.y+r.h]),...sp.map(p=>p.outer.y),...tp.map(p=>p.outer.y)])].sort((a,b)=>a-b);
+  const xs=[...new Set([...tracks.xs,...(slot?.axis==="x"?[slot.track]:[]),...extra.flatMap(p=>[p.x-10,p.x+10]),...padded.flatMap(r=>[r.x,r.x+r.w]),...sp.map(p=>p.outer.x),...tp.map(p=>p.outer.x)])].sort((a,b)=>a-b);
+  const ys=[...new Set([...tracks.ys,...(slot?.axis==="y"?[slot.track]:[]),...extra.flatMap(p=>[p.y-10,p.y+10]),...padded.flatMap(r=>[r.y,r.y+r.h]),...sp.map(p=>p.outer.y),...tp.map(p=>p.outer.y)])].sort((a,b)=>a-b);
   if(xs.length*ys.length>250000)return undefined;
   const blocked=buildObstacleGrid(xs,ys,padded);
   const width=xs.length, point=(i:number):Point=>({x:xs[i%width]!,y:ys[Math.floor(i/width)]!});
@@ -159,7 +160,7 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
       const x=col+dx,y=row+dy;if(x<0||y<0||x>=width||y>=ys.length)continue;
       const i=y*width+x,b=point(i),dir=dx?0:1;
       if((dx?blocked.horizontal[Math.min(s.i,i)]:blocked.vertical[Math.min(s.i,i)])||(avoidShared&&occupied(a,b)))continue;
-      const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500+crossings(a,b)*crossingPenalty+nearCost(a,b);
+      const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500+crossings(a,b)*crossingPenalty+nearCost(a,b)+channelDeviation(a,b,slot);
       offer({i,dir,g,f:g+heuristic(i),start:s.start,prev:s});
     }
   }

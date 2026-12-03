@@ -235,3 +235,5 @@ Experimental `layout: "corporate"` uses hierarchy-aware packing and source-edge 
 For bounded negotiated routing, soft port reservations and alternative label allocation in the experimental corporate profile, use `layout: "corporate", layoutBudget: 10`. Advanced variants are limited to views with at most 80 relationships. They do not bypass strict geometry or semantic validation.
 
 The quality report includes advisory `labelAssociation` metrics. Corporate `layoutBudget: 12` includes experimental soft routing tracks and a separate label-association-aware placement candidate.
+
+Experimental corporate `layoutBudget: 22` adds soft finite channel allocation and sampled rendered Pareto tradeoffs. Capacity variants can attempt up to 160 relationships within the node limit; successful rendering is not guaranteed.

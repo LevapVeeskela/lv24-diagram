@@ -235,3 +235,5 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add structured rendered-geometry rejection and bounded measured-label offset repair with mandatory strict rerender for experimental corporate budgets 15–18; add optional legend-protected routing candidates at budgets 17–18.
 
 - Add bounded crossing-aware hierarchical shelf placement and measured fixed-text route detours (experimental corporate budgets 19–20).
+
+- Add experimental finite projected-channel slot allocation, bounded large-view capacity candidates, native viewport prefiltering and sampled rendered Pareto diagnostics (corporate budgets 21–22).

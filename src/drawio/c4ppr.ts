@@ -22,6 +22,7 @@ import { contrastRatio } from "./render-quality.js";
 import type { ExternalPlacement } from "./elk-placement.js";
 import { hierarchyPlacement, type HierarchyOptions } from "./hierarchy-placement.js";
 import { negotiateRoutes, type RouteEntry } from "./route-negotiation.js";
+import { allocateChannels } from "./channel-capacity.js";
 import { negotiateJoint } from "./joint-negotiation.js";
 import { routeWithLabels } from "./joint-routing.js";
 import { reservePorts } from "./port-reservation.js";
@@ -313,6 +314,7 @@ interface LayoutVariant {
   joint?:boolean;
   jointRipup?:boolean;
   protectLegend?:boolean;
+  capacity?:boolean;
 }
 export interface C4LayoutCandidate {
   xml: string;
@@ -347,7 +349,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   }
   emitLanes(model,plan, lines);
   emitNodes(model, plan, lines);
-  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false,variant.joint??false,variant.jointRipup??false,variant.protectLegend??false);
+  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false,variant.joint??false,variant.jointRipup??false,variant.protectLegend??false,variant.capacity??false);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
@@ -384,7 +386,9 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
     {name:"corporate-joint-ripup-legend",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
     {name:"corporate-joint-ripup-legend-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
     {name:"corporate-joint-crossing",hierarchy:{aspect:1.2,gap:160,order:"crossing"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
-    {name:"corporate-joint-crossing-wide",hierarchy:{aspect:1.8,gap:220,order:"crossing"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true}
+    {name:"corporate-joint-crossing-wide",hierarchy:{aspect:1.8,gap:220,order:"crossing"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
+    {name:"corporate-joint-capacity",hierarchy:{aspect:1.2,gap:100,order:"crossing"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,protectLegend:true,capacity:true},
+    {name:"corporate-joint-capacity-wide",hierarchy:{aspect:1.6,gap:140,order:"crossing"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,protectLegend:true,capacity:true}
   ]:[BASE_VARIANT];
   if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
     variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
@@ -403,7 +407,11 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
       {name:"compact-context-3",nodeColumns:3,groupColumns:3,childColumns:3,gap:100},
       {name:"compact-context-4",nodeColumns:4,groupColumns:4,childColumns:4,gap:100});
   }
-  if(corporate&&model.edges.length>80)variants.splice(6);
+  if(corporate&&model.edges.length>80){
+    const dense=(model.layoutBudget??0)>=21&&model.edges.length<=160&&model.nodes.length<=80;
+    const advanced=dense?variants.slice(20,Math.min(model.layoutBudget!,22)):[];
+    variants.splice(6,variants.length-6,...advanced);
+  }
   const automatic=corporate?Math.min(variants.length,model.nodes.length>80?3:6):model.nodes.length<=30&&model.edges.length<=60?(model.edges.length>=18?12:8):model.nodes.length<=80&&model.edges.length<=120?3:1;
   const budget=Math.min(variants.length,model.layoutBudget??automatic);
   const candidates:C4LayoutCandidate[]=[];
@@ -715,7 +723,7 @@ export function validateModel(model: C4PprModel): void {
     throw new C4PprError("model.nodes and model.edges must be arrays");
   }
   if(model.layout!==undefined&&!["columns","adaptive","optimized","corporate"].includes(model.layout))throw new C4PprError("unknown layout profile");
-  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>20))throw new C4PprError("layoutBudget must be 1–20");
+  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>22))throw new C4PprError("layoutBudget must be 1–22");
   const ids = new Set<string>();
   for (const node of model.nodes) {
     if (typeof node.id !== "string" || node.id === "") {
@@ -897,7 +905,7 @@ export function relationshipLayerKey(edge:C4Edge):number{
 function relationshipLayerName(key:number):string{
   return [key&1?"ACL":"",key&2?"FLOW":"",key&4?"Changes":""].filter(Boolean).join(" + ")||"Other relationships";
 }
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false,joint=false,jointRipup=false,protectLegend=false): LayoutMetrics {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false,joint=false,jointRipup=false,protectLegend=false,capacity=false): LayoutMetrics {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=nodeDimensions(model,cell.node);
@@ -969,13 +977,16 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
     }
     return textLines.length?{w:Math.max(32,...textLines.map(line=>line.length*6.8+16)),h:Math.max(22,textLines.length*15+10)}:undefined;
   };
+  const slots=capacity?allocateChannels(obstacles,indices.map(index=>{
+    const e=model.edges[index]!;return {index,source:terminal(e.from,e.to),target:terminal(e.to,e.from)};
+  })).assigned:undefined;
   const routes=new Map<number,RouteEntry>();
   const routeOne=(index:number,others:Point[][],disjoint:boolean,reserved:Rect[]=[]):RouteEntry|undefined=>{
 
     const edge=model.edges[index]!;
     const source=terminal(edge.from,edge.to), target=edge.from===edge.to?source:terminal(edge.to,edge.from);
     const blocked=reserved.length?[...obstacles,...reserved]:obstacles;
-    const route=routeOrthogonal(source,target,blocked,others,crossingPenalty,disjoint,reservations?.get(index),channels);
+    const route=routeOrthogonal(source,target,blocked,others,crossingPenalty,disjoint,reservations?.get(index),channels,slots?.get(index));
     if(!route)return undefined;
     const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
       {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];

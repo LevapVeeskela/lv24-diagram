@@ -111,7 +111,7 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   rasterScale: z.enum(["fit","native"]).optional(),
   quality: z.enum(["strict", "review"]).optional(),
   layout: z.enum(["columns", "adaptive", "optimized", "corporate"]).optional(),
-  layoutBudget: z.number().int().min(1).max(20).optional(),
+  layoutBudget: z.number().int().min(1).max(22).optional(),
   layoutEngine: z.enum(["native","hybrid"]).optional(),
   state: z.enum(["AS-IS", "TO-BE", "unknown"]).optional(),
   nodes: z.array(c4NodeSchema),

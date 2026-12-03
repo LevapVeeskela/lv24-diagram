@@ -6,6 +6,7 @@ import { elkPlacement } from "./elk-placement.js";
 import type { C4Document, C4Model } from "./c4ppr-types.js";
 import { renderDrawioPng, RenderedGeometryRejected, type DrawioRenderOptions, type DrawioRenderedPng } from "./render.js";
 
+import {paretoFront} from "./pareto.js";
 import {repairRenderedRoute} from "./render-route-repair.js";
 import {repairRenderedLabels} from "./render-repair.js";
 
@@ -21,6 +22,7 @@ interface PreparedPage {
   renderRejected: number;
   repaired?:number;
   repairAttempts?:number;
+  tradeoffs?:{variant:string;crossings:number;area:number;associationWarnings:number}[];
   baselineScore?: number;
   baselineActualScore?: number;
   external: {variant:string;status:string;reason?:string}[];
@@ -60,7 +62,13 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
       }
       // Render at most three shortlisted candidates. Prefer audited candidates,
       // then rank using their actual normalized viewer geometry.
-      const unique=search.candidates.filter((c,i,a)=>a.findIndex(p=>p.xml===c.xml)===i);
+      const nativeFits=(c:C4LayoutCandidate)=>{
+        const w=Math.max(2200,c.canvas.width+60),h=Math.max(1400,c.canvas.height+60);
+        return w<=8192&&h<=8192&&w*h<=16_000_000;
+      };
+      const capacityMode=page.layout==="corporate"&&(page.layoutBudget??0)>=21;
+      const unique=search.candidates.filter((c,i,a)=>a.findIndex(p=>p.xml===c.xml)===i)
+        .filter(c=>!capacityMode||page.rasterScale!=="native"||nativeFits(c));
       const cap=policy.maxCrossings;
       if(cap!==undefined)unique.sort((a,b)=>a.reviewLabels-b.reviewLabels||Number(a.metrics.sharedLength>8)-Number(b.metrics.sharedLength>8)||
         Number(a.metrics.crossings>cap)-Number(b.metrics.crossings>cap)||Math.max(0,a.metrics.crossings-cap)-Math.max(0,b.metrics.crossings-cap)||a.metrics.score-b.metrics.score);
@@ -74,7 +82,18 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
         for(const c of unique.filter(c=>c.variant.startsWith("corporate-joint")))if(!shortlist.includes(c))shortlist.push(c);
       }
       if(base&&!shortlist.some(c=>c.xml===base.xml))shortlist[shortlist.length-1]=base;
-      for(const candidate of extra)if(!shortlist.some(c=>c.xml===candidate.xml))shortlist.push(candidate);
+      for(const candidate of extra)if((!capacityMode||page.rasterScale!=="native"||nativeFits(candidate))&&!shortlist.some(c=>c.xml===candidate.xml))shortlist.push(candidate);
+      if(!shortlist.length)throw new Error("no candidate fits the native viewport budget; partition the model");
+      // Ensure compact and low-crossing extremes are considered, without
+      // discarding the previous shortlist or rendering every dominated option.
+      if(capacityMode){
+        const front=paretoFront(unique,c=>[c.reviewLabels,c.metrics.sharedLength,c.metrics.crossings,c.metrics.area]);
+        for(const key of ["area","crossings"] as const){
+          const best=[...front].sort((a,b)=>a.metrics[key]-b.metrics[key])[0];
+          if(best&&!shortlist.includes(best))shortlist.push(best);
+        }
+      }
+      const evaluated:NonNullable<PreparedPage["tradeoffs"]>=[];
       let winner:PreparedPage|undefined;
       let rejected=0;
       let lastError:unknown;
@@ -109,6 +128,10 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           const ext=external.find(e=>e.variant===original.variant);if(ext)ext.status=rendered.geometry?.verified?"rendered-clear":"review-required";
           if(candidate.xml===base?.xml)baselineActualScore=rendered.geometry?.metrics.score;
           const next:PreparedPage={...common,candidate,repaired,png,...(svg?{svg}:{}),render:rendered,rendered:0,renderRejected:0};
+          if(capacityMode&&rendered.geometry?.verified){
+            const m=rendered.geometry.metrics,a=rendered.geometry.labelAssociation;
+            evaluated.push({variant:candidate.variant,crossings:m.crossings,area:m.area,associationWarnings:a.detached.length+a.ambiguous.length});
+          }
           const rank=(p:PreparedPage)=>{
             const metrics=p.render?.geometry?.metrics??p.candidate.metrics;
             return [p.render?.geometry?.verified?0:1,p.candidate.reviewLabels,
@@ -119,7 +142,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
         }catch(error){rejected++;lastError=error;const ext=external.find(e=>e.variant===original.variant);if(ext){ext.status="render-rejected";ext.reason=error instanceof Error?error.message:String(error);}}
       }
       if(!winner)throw new Error(`page ${i+1}: all ${shortlist.length} rendered candidates rejected: ${lastError instanceof Error?lastError.message:String(lastError)}`,{cause:lastError});
-      pages.push({...winner,repairAttempts,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
+      pages.push({...winner,...(capacityMode?{tradeoffs:paretoFront(evaluated,c=>[c.crossings,c.area,c.associationWarnings])}:{}),repairAttempts,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
     }
     const xml=combineC4Pages(pages.map(p=>p.candidate.xml),"pages" in model,model.title);
     const estimated=summarizeC4Quality(xml);
@@ -127,7 +150,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
     const quality={...estimated,status:withRender?(verified&&estimated.reviewLabels===0?"rendered-clear":"review-required"):estimated.status,
       renderedGeometryVerified:verified,
       layouts:pages.map(p=>({title:p.title,variant:p.candidate.variant,attempted:p.attempted,rejected:p.rejected,
-        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
+        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,...(p.tradeoffs?{tradeoffs:p.tradeoffs}:{}),baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
       layerAudits:pages.flatMap(p=>p.render?.layerAudit?[{title:p.title,...p.render.layerAudit}]:[]),
       svgAudits:pages.flatMap(p=>p.render?.svgValidation?[{title:p.title,...p.render.svgValidation}]:[]),
       renderedAudits:pages.flatMap(p=>p.render?.geometry?[{title:p.title,...p.render.geometry}]:[])};
