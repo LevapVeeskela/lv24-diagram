@@ -55,6 +55,8 @@ export interface C4Node {
   specifications?: string;
   /** Owning subsystem/boundary name (lane). */
   lane?: string;
+  /** Optional element number badge (corporate notation: PRD.C.x.y style). */
+  num?: string;
 }
 
 export interface C4Edge {

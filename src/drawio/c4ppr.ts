@@ -246,6 +246,7 @@ const EDGE_ATTR_FIELD: Readonly<Record<string, "name" | "technology" | "format" 
 
 // Simple layered layout: lanes are 320 px columns, nodes stack every 160 px.
 const LANE_WIDTH = 460;
+const LANE_GAP = 180;
 const ROW_STEP = 220;
 const TOP_PAD = 40;
 /** Space reserved at the top of a lane for its title text. */
@@ -336,7 +337,7 @@ function planLayout(model: C4PprModel): Plan {
     lanes.push({
       id: `lane_${laneIndex}`,
       name: laneName,
-      x: laneIndex * LANE_WIDTH,
+      x: laneIndex * (LANE_WIDTH + LANE_GAP),
       y: 0,
       w: LANE_WIDTH,
       h: Math.max(MIN_LANE_HEIGHT, LANE_TITLE_H + inLane.length * ROW_STEP + MARGIN),
@@ -351,7 +352,7 @@ function planLayout(model: C4PprModel): Plan {
     }
   }
 
-  const legendX = (laneNames.length > 0 ? laneNames.length : 1) * LANE_WIDTH + MARGIN;
+  const legendX = (laneNames.length > 0 ? laneNames.length : 1) * (LANE_WIDTH + LANE_GAP) - LANE_GAP + MARGIN;
   const usedKinds = NODE_KINDS.filter((kind) => model.nodes.some((node) => node.kind === kind));
   const legendRows = usedKinds.length + LIFECYCLES.length;
   const legendBottom = TOP_PAD + 28 + legendRows * 28;
@@ -465,6 +466,15 @@ function emitNodes(plan: Plan, lines: string[]): void {
     );
     lines.push("          </mxCell>");
     lines.push("        </object>");
+    if (node.num !== undefined && node.num !== "") {
+      lines.push(
+        `        <mxCell value="${esc(node.num)}" style="text;html=1;fontSize=10;fontStyle=1;align=left;verticalAlign=bottom;fontColor=#222429;" vertex="1" parent="${parent}">`,
+      );
+      lines.push(
+        `          <mxGeometry x="${x - 6}" y="${y - 18}" width="${element.w}" height="16" as="geometry" />`,
+      );
+      lines.push("        </mxCell>");
+    }
   }
 }
 

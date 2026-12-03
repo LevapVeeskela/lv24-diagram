@@ -55,6 +55,7 @@ const c4NodeSchema: z.ZodType<C4Node> = z.object({
   instances: z.string().optional().describe("DD only: c4Instances"),
   specifications: z.string().optional().describe("DD only: c4Specifications"),
   lane: z.string().optional().describe("Owning subsystem/boundary name"),
+  num: z.string().optional().describe("Element number badge (PRD.C.x.y style)"),
 });
 
 const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
