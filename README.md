@@ -239,3 +239,5 @@ The quality report includes advisory `labelAssociation` metrics. Corporate `layo
 Experimental corporate `layoutBudget: 22` adds soft finite channel allocation and sampled rendered Pareto tradeoffs. Capacity variants can attempt up to 160 relationships within the node limit; successful rendering is not guaranteed.
 
 Use `c4 --reference-labels --registry registry.json` for short display-only relationship identifiers, or `c4-refine --reference-labels --try-single --fallback-budget 3 --verify-svg --verify-round-trip` for a single-first audited paginated fallback. Original semantic metadata is retained.
+
+Use `c4 --in target.json --previous baseline.drawio --out target.drawio` for audited single-page incremental native placement, unchanged-route geometry reuse and normal layout fallback. The baseline is read-only.

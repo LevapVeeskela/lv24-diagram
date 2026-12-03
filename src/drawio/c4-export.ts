@@ -6,6 +6,7 @@ import { elkPlacement } from "./elk-placement.js";
 import type { C4Document, C4Model } from "./c4ppr-types.js";
 import { renderDrawioPng, RenderedGeometryRejected, type DrawioRenderOptions, type DrawioRenderedPng } from "./render.js";
 
+import {readNativePlacement,incrementalPlacement,placementStability,reuseUnchangedRoutes} from "./incremental-placement.js";
 import {paretoFront} from "./pareto.js";
 import {repairRenderedRoute} from "./render-route-repair.js";
 import {repairRenderedLabels} from "./render-repair.js";
@@ -26,22 +27,43 @@ interface PreparedPage {
   baselineScore?: number;
   baselineActualScore?: number;
   external: {variant:string;status:string;reason?:string}[];
+  stability?:ReturnType<typeof placementStability>;
+  reusedRouteGeometry?:number;
 }
 
 /** Stage all pages before the caller writes final files. The same chosen XML is
  * exported and rendered; a failed candidate cannot overwrite existing artifacts. */
-export async function prepareC4Document(model:C4Model|C4Document, withPng:boolean,withSvg=false,policy:{maxCrossings?:number}={}) {
+export async function prepareC4Document(model:C4Model|C4Document, withPng:boolean,withSvg=false,policy:{maxCrossings?:number;previousXml?:string}={}) {
   validateDocumentLinks(model);
   const withRender=withPng||withSvg;
+  if(policy.previousXml!==undefined&&(!withRender||c4Pages(model).length!==1))throw new Error("incremental layout requires render verification and one target page");
+  const previous=policy.previousXml===undefined?undefined:readNativePlacement(policy.previousXml);
+  if(previous&&(c4Pages(model)[0]!.quality==="review"||previous.model.kind!==c4Pages(model)[0]!.kind))throw new Error("incremental layout requires strict quality and matching view kind");
   const pages:PreparedPage[]=[];
   const dir=withRender?await mkdtemp(join(tmpdir(),"lv24-c4-")):undefined;
   try {
     for(const [i,page] of c4Pages(model).entries()){
       const hybrid=page.layoutEngine==="hybrid"&&page.layout!=="columns"&&page.layout!=="adaptive";
-      const search=buildC4Candidates(page,hybrid);
+      const search=buildC4Candidates(page,hybrid||Boolean(previous));
       const base=search.candidates.find(c=>c.variant==="baseline");
       const external:PreparedPage["external"]=[];
       const extra:C4LayoutCandidate[]=[];
+      const reusedByVariant=new Map<string,number>();
+      if(previous){
+        const variant="incremental";
+        try{
+          const candidate=emitExternalCandidate(page,incrementalPlacement(previous,page),variant);
+          extra.push(candidate);
+          const reuse=reuseUnchangedRoutes(previous,policy.previousXml!,candidate.xml);
+          if(reuse.reused){
+            const name="incremental-reused-routes";
+            extra.push({...candidate,xml:reuse.xml,variant:name});
+            reusedByVariant.set(name,reuse.reused);
+            external.push({variant:name,status:"estimated-candidate"});
+          }
+          external.push({variant,status:"estimated-candidate"});
+        }catch(e){external.push({variant,status:"rejected",reason:e instanceof Error?e.message:String(e)});}
+      }
       if(page.layoutEngine==="hybrid"){
         if(page.layout==="columns"||page.layout==="adaptive")external.push({variant:"elk",status:"skipped",reason:"explicit native layout"});
         else if(page.nodes.length>80||page.edges.length>160||!page.nodes.length)external.push({variant:"elk",status:"skipped",reason:"ELK candidate size limit"});
@@ -127,7 +149,8 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           const svg=withSvg?await readFile(svgPath,"utf8"):undefined;
           const ext=external.find(e=>e.variant===original.variant);if(ext)ext.status=rendered.geometry?.verified?"rendered-clear":"review-required";
           if(candidate.xml===base?.xml)baselineActualScore=rendered.geometry?.metrics.score;
-          const next:PreparedPage={...common,candidate,repaired,png,...(svg?{svg}:{}),render:rendered,rendered:0,renderRejected:0};
+          const stability=previous?placementStability(previous.placement,readNativePlacement(candidate.xml).placement):undefined;
+          const next:PreparedPage={...common,candidate,repaired,png,reusedRouteGeometry:repaired?0:reusedByVariant.get(original.variant)??0,...(stability?{stability}:{}),...(svg?{svg}:{}),render:rendered,rendered:0,renderRejected:0};
           if(capacityMode&&rendered.geometry?.verified){
             const m=rendered.geometry.metrics,a=rendered.geometry.labelAssociation;
             evaluated.push({variant:candidate.variant,crossings:m.crossings,area:m.area,associationWarnings:a.detached.length+a.ambiguous.length});
@@ -136,6 +159,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
             const metrics=p.render?.geometry?.metrics??p.candidate.metrics;
             return [p.render?.geometry?.verified?0:1,p.candidate.reviewLabels,
               ...(cap!==undefined?[Number(metrics.crossings>cap),Math.max(0,metrics.crossings-cap)]:[]),
+              ...(previous?[p.stability?.moved??Infinity,p.stability?.totalDisplacement??Infinity,-(p.reusedRouteGeometry??0)]:[]),
               ...(channelMode?[ (p.render?.geometry?.labelAssociation.detached.length??0)+(p.render?.geometry?.labelAssociation.ambiguous.length??0) ]:[]),metrics.score];
           };
           if(!winner || rank(next).some((v,k)=>v<rank(winner!)[k]! && rank(next).slice(0,k).every((a,l)=>a===rank(winner!)[l])))winner=next;
@@ -150,7 +174,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
     const quality={...estimated,status:withRender?(verified&&estimated.reviewLabels===0?"rendered-clear":"review-required"):estimated.status,
       renderedGeometryVerified:verified,
       layouts:pages.map(p=>({title:p.title,variant:p.candidate.variant,attempted:p.attempted,rejected:p.rejected,
-        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,...(p.tradeoffs?{tradeoffs:p.tradeoffs}:{}),baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
+        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,...(p.stability?{stability:p.stability,reusedRouteGeometry:p.reusedRouteGeometry??0,estimatedBeforeRouteReuse:Boolean(p.reusedRouteGeometry)}:{}),...(p.tradeoffs?{tradeoffs:p.tradeoffs}:{}),baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
       layerAudits:pages.flatMap(p=>p.render?.layerAudit?[{title:p.title,...p.render.layerAudit}]:[]),
       svgAudits:pages.flatMap(p=>p.render?.svgValidation?[{title:p.title,...p.render.svgValidation}]:[]),
       renderedAudits:pages.flatMap(p=>p.render?.geometry?[{title:p.title,...p.render.geometry}]:[])};

@@ -1,0 +1,157 @@
+import {importC4Drawio} from "./c4-import.js";
+import {boundaryCaptionHeight,nodeDimensions,validateModel,visibleNodes} from "./c4ppr.js";
+import type {ExternalPlacement} from "./elk-placement.js";
+import type {C4Model} from "./c4ppr-types.js";
+import type {Rect} from "./orthogonal.js";
+
+type Xml={tag:string;attrs:Record<string,string>;children:Xml[]};
+const overlaps=(a:Rect,b:Rect,gap=0)=>a.x<b.x+b.w+gap&&b.x<a.x+a.w+gap&&a.y<b.y+b.h+gap&&b.y<a.y+a.h+gap;
+const names=(m:C4Model)=>[...new Set([...(m.lanes??[]),...m.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(m.laneParents??[]).flatMap(p=>[p.lane,p.parent]),...(m.boundaryMetadata??[]).map(b=>b.lane)])].sort();
+const parents=(m:C4Model)=>new Map((m.laneParents??[]).map(p=>[p.lane,p.parent]));
+/** Only reuse complete native semantic geometry, never render the previous XML.
+ * Resolve nested relative rectangles into absolute model coordinates. */
+export function readNativePlacement(xml:string){
+ const r=importC4Drawio(xml);
+ if(!r.complete||r.document.pages.length!==1||!/^\s*<mxfile host="lv24-diagram"/.test(xml))throw new Error("incremental baseline must be a complete single native page");
+ const model=r.document.pages[0]!,graph=r.inventory[0]!.graph;
+ const root=graph.children.find(c=>c.tag==="root")!;
+ const cells=new Map<string,{raw:Xml;cell:Xml}>();
+ for(const raw of root.children){
+  const cell=raw.tag==="mxCell"?raw:raw.children.find(c=>c.tag==="mxCell");
+  const id=raw.attrs.id??cell?.attrs.id;
+  if(cell&&id)cells.set(id,{raw,cell});
+ }
+ const memo=new Map<string,Rect>(),visiting=new Set<string>();
+ function rect(id:string):Rect{
+  const cached=memo.get(id);if(cached)return cached;
+  if(visiting.has(id))throw new Error("cyclic baseline geometry");
+  visiting.add(id);
+  const c=cells.get(id)?.cell,g=c?.children.find(v=>v.tag==="mxGeometry")?.attrs;
+  if(!c||!g||g.relative==="1")throw new Error("missing absolute baseline geometry");
+  const p={x:Number(g.x??0),y:Number(g.y??0),w:Number(g.width),h:Number(g.height)};
+  if(Object.values(p).some(v=>!Number.isFinite(v)||Math.abs(v)>100000)||p.w<=0||p.h<=0)throw new Error("invalid baseline rectangle");
+  const parent=c.attrs.parent;
+  if(parent&&parent!=="1"&&parent!=="0"){const q=rect(parent);p.x+=q.x;p.y+=q.y;}
+  visiting.delete(id);memo.set(id,p);return p;
+ }
+ const placement:ExternalPlacement={nodes:Object.create(null),lanes:Object.create(null)};
+ for(const n of visibleNodes(model))placement.nodes[n.id]=rect(n.id);
+ for(const [id,c] of cells)if(c.raw.attrs.c4Boundary==="1"){
+  const lane=c.raw.attrs.c4BoundaryName??c.raw.attrs.value;
+  if(!lane)throw new Error("missing baseline boundary name");
+  placement.lanes[lane]=rect(id);
+ }
+ return {model,placement};
+}
+export function incrementalPlacement(before:ReturnType<typeof readNativePlacement>,after:C4Model):ExternalPlacement{
+ validateModel(after);
+ const old=before.model,prev=before.placement;
+ if(old.kind!==after.kind||old.boundaryStyle!==after.boundaryStyle&&((old.boundaryStyle??"header")!==(after.boundaryStyle??"header")))throw new Error("incompatible baseline view or boundary style");
+ const ns=names(after),oldNs=names(old),pa=parents(after),pb=parents(old);
+ if(JSON.stringify(ns)!==JSON.stringify(oldNs)||ns.some(n=>pa.get(n)!==pb.get(n)))throw new Error("boundary structure changed; full layout required");
+ const result:ExternalPlacement={nodes:Object.create(null),lanes:Object.create(null)};
+ for(const n of ns){const p=prev.lanes[n];if(!p)throw new Error("missing baseline boundary");result.lanes[n]={...p};}
+ const oldNodes=new Map(old.nodes.map(n=>[n.id,n]));
+ const target=visibleNodes(after);
+ const inside=(p:Rect,n:typeof target[number])=>{
+  if(!n.lane)return ns.filter(l=>!pa.has(l)).every(l=>!overlaps(p,result.lanes[l]!,24));
+  const b=result.lanes[n.lane]!,caption=boundaryCaptionHeight(after,n.lane,b.w);
+  const top=after.boundaryStyle==="footer"?24:Math.max(24,caption+16),bottom=after.boundaryStyle==="footer"?Math.max(24,caption+16):24;
+  return p.x>=b.x+24&&p.y>=b.y+top&&p.x+p.w<=b.x+b.w-24&&p.y+p.h<=b.y+b.h-bottom&&
+   ns.filter(l=>pa.get(l)===n.lane).every(l=>!overlaps(p,result.lanes[l]!,16));
+ };
+ for(const n of target){
+  const p=prev.nodes[n.id],o=oldNodes.get(n.id),size=nodeDimensions(after,n);
+  if(p&&o?.kind===n.kind&&o.lane===n.lane&&p.w===size.w&&p.h===size.h&&inside(p,n)&&Object.values(result.nodes).every(q=>!overlaps(p,q)))result.nodes[n.id]={...p};
+ }
+ for(const n of target){
+  if(result.nodes[n.id])continue;
+  const size=nodeDimensions(after,n),lane=n.lane?result.lanes[n.lane]:undefined;
+  const occupied=Object.values(result.nodes);
+  const rootRight=Math.max(40,...occupied.map(p=>p.x+p.w),...Object.values(result.lanes).map(p=>p.x+p.w));
+  const candidates:Rect[]=[];
+  if(prev.nodes[n.id])candidates.push({...prev.nodes[n.id]!,...size});
+  if(lane){
+   const caption=boundaryCaptionHeight(after,n.lane!,lane.w);
+   for(let y=lane.y+(after.boundaryStyle==="footer"?24:Math.max(24,caption+16));y+size.h<=lane.y+lane.h-24&&candidates.length<5000;y+=24)
+    for(let x=lane.x+24;x+size.w<=lane.x+lane.w-24&&candidates.length<5000;x+=24)candidates.push({x,y,...size});
+  }else{
+   for(const p of occupied)for(const [x,y] of [[p.x,p.y+p.h+80],[p.x+p.w+80,p.y]])candidates.push({x:x!,y:y!,...size});
+   candidates.push({x:rootRight+80,y:80,...size});
+  }
+  const valid=candidates.filter(p=>inside(p,n)&&occupied.every(q=>!overlaps(p,q,40)));
+  const anchor=prev.nodes[n.id]??{x:40,y:80};
+  valid.sort((a,b)=>Math.abs(a.x-anchor.x)+Math.abs(a.y-anchor.y)-Math.abs(b.x-anchor.x)-Math.abs(b.y-anchor.y));
+  if(!valid.length)throw new Error("no free slot in existing boundary; full layout required");
+  result.nodes[n.id]=valid[0]!;
+ }
+ return result;
+}
+export function placementStability(before:ExternalPlacement,after:ExternalPlacement){
+ const ids=Object.keys(after.nodes).filter(id=>before.nodes[id]);
+ const movement=ids.map(id=>Math.hypot(after.nodes[id]!.x-before.nodes[id]!.x,after.nodes[id]!.y-before.nodes[id]!.y));
+ return {matched:ids.length,stationary:movement.filter(d=>d<.01).length,moved:movement.filter(d=>d>=.01).length,
+  added:Object.keys(after.nodes).length-ids.length,removed:Object.keys(before.nodes).length-ids.length,
+  totalDisplacement:Math.round(movement.reduce((n,d)=>n+d,0)*100)/100,maxDisplacement:Math.round(Math.max(0,...movement)*100)/100};
+}
+
+/** Reuse only numerical route geometry of exactly unchanged relationships.
+ * The new XML remains authoritative for every semantic attribute and style.
+ * Native edges are top-level; unsupported geometry is not reused. */
+export function reuseUnchangedRoutes(before:ReturnType<typeof readNativePlacement>,previousXml:string,xml:string){
+ const after=readNativePlacement(xml);
+ const old=importC4Drawio(previousXml),next=importC4Drawio(xml);
+ const same=(a:unknown,b:unknown)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+ function canonical(v:unknown):unknown{
+  if(Array.isArray(v))return v.map(canonical);
+  if(v&&typeof v==="object")return Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,val])=>[k,canonical(val)]));
+  return v;
+ }
+ const m=before.model,n=after.model;
+ if(m.detail!==n.detail||m.edgeLabels!==n.edgeLabels||m.directBoundaryEndpoints!==n.directBoundaryEndpoints)return {xml,reused:0};
+ const identity=(e:C4Model["edges"][number])=>JSON.stringify(e.sourceId?["source",e.sourceId]:e.ref?["ref",e.ref]:["endpoints",e.from,e.to]);
+ const indices=new Map<string,number[]>();
+ for(const [i,e] of m.edges.entries()){const k=identity(e),list=indices.get(k)??[];list.push(i);indices.set(k,list);}
+ const count=new Map<string,number>();for(const e of n.edges){const k=identity(e);count.set(k,(count.get(k)??0)+1);}
+ const cells=(r:ReturnType<typeof importC4Drawio>)=>r.inventory[0]!.graph.children.find(c=>c.tag==="root")!.children.filter(c=>c.children.some(x=>x.tag==="mxCell"&&x.attrs.edge==="1"));
+ const a=cells(old),b=cells(next);
+ if(a.length!==m.edges.length||b.length!==n.edges.length)return {xml,reused:0};
+ const unchangedEndpoint=(id:string)=>{
+  const x=m.nodes.find(v=>v.id===id),y=n.nodes.find(v=>v.id===id);
+  if(!x||!y||x.kind!==y.kind||x.lane!==y.lane)return false;
+  const p=x.kind==="boundary-endpoint"&&m.directBoundaryEndpoints?before.placement.lanes[x.lane!]:before.placement.nodes[id];
+  const q=y.kind==="boundary-endpoint"&&n.directBoundaryEndpoints?after.placement.lanes[y.lane!]:after.placement.nodes[id];
+  return Boolean(p&&q&&same(p,q));
+ };
+ const num=(v:string|undefined)=>{
+  if(v===undefined||!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(v)||!Number.isFinite(Number(v))||Math.abs(Number(v))>100000)throw new Error("invalid route coordinate");
+  return String(Number(v));
+ };
+ let result=xml,reused=0;
+ for(const [j,e] of n.edges.entries()){
+  const key=identity(e),ids=indices.get(key);
+  if(ids?.length!==1||count.get(key)!==1||!same(m.edges[ids[0]!],e)||!unchangedEndpoint(e.from)||!unchangedEndpoint(e.to))continue;
+  const raw=a[ids[0]!]!,target=b[j]!;
+  const c=raw.children.find(x=>x.tag==="mxCell")!,g=c.children.find(x=>x.tag==="mxGeometry");
+  const t=target.children.find(x=>x.tag==="mxCell")!;
+  if(!g||g.attrs.relative!=="1"||!/^edge_\d+$/.test(target.attrs.id??""))continue;
+  const ports=["exitX","exitY","entryX","entryY"];
+  const style=(s:string)=>new Map(s.split(";").filter(p=>p.includes("=")).map(p=>[p.slice(0,p.indexOf("=")),p.slice(p.indexOf("=")+1)]));
+  const prior=style(c.attrs.style??""),current=style(t.attrs.style??"");
+  if(prior.get("noEdgeStyle")!=="1"||current.get("noEdgeStyle")!=="1"||prior.get("exitPerimeter")!=="0"||prior.get("entryPerimeter")!=="0")continue;
+  try{
+   const replacements=new Map(ports.map(k=>[k,num(prior.get(k))]));
+   if([...replacements.values()].some(v=>Number(v)<0||Number(v)>1))continue;
+   const array=g.children.find(x=>x.tag==="Array"&&x.attrs.as==="points"),offset=g.children.find(x=>x.tag==="mxPoint"&&x.attrs.as==="offset");
+   if(!array||!offset||array.children.length>1000||array.children.some(x=>x.tag!=="mxPoint"))continue;
+   const geometry='<mxGeometry x="'+num(g.attrs.x)+'" relative="1" as="geometry"><Array as="points">'+array.children.map(p=>'<mxPoint x="'+num(p.attrs.x)+'" y="'+num(p.attrs.y)+'" />').join("")+'</Array><mxPoint as="offset" x="'+num(offset.attrs.x)+'" y="'+num(offset.attrs.y)+'" /></mxGeometry>';
+   const id=target.attrs.id!,pattern=new RegExp('(<object [^>]* id="'+id+'">)([\\s\\S]*?)(</object>)','g'),matches=[...result.matchAll(pattern)];
+   if(matches.length!==1)continue;
+   const match=matches[0]!,body=match[2]!;
+   const updated=body.replace(/<mxCell style="[^"]*"/,part=>part.replace(/(exitX|exitY|entryX|entryY)=[^;"]*;/g,(_,k:string)=>k+"="+replacements.get(k)+";")).replace(/<mxGeometry [\s\S]*?<\/mxGeometry>/,geometry);
+   if(updated===body)continue;
+   result=result.slice(0,match.index)+match[1]+updated+match[3]+result.slice(match.index!+match[0].length);reused++;
+  }catch{/* unsupported numeric geometry stays newly routed */}
+ }
+ return {xml:result,reused};
+}

@@ -213,7 +213,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   const input = flagString(args, "in") ?? args.positionals[0];
   const out = flagString(args, "out");
   if (!input || !out) {
-    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--title <title>]");
+    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--previous <native.drawio>] [--title <title>]");
     return 2;
   }
   const inPath = resolve(input);
@@ -245,6 +245,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   let model: C4Model | C4Document = title ? { ...parsedModel.data, title } : parsedModel.data;
   if(flagBoolean(args,"reference-labels"))model="pages" in model?{...model,pages:model.pages.map(withReferenceLabels)}:withReferenceLabels(model);
   const registryFlag=flagString(args,"registry");
+  const previousFlag=flagString(args,"previous");
   const pages = c4Pages(model);
   const outPath = resolve(out);
   const pngFlag = flagString(args, "png");
@@ -255,16 +256,17 @@ async function commandC4(args: CliArgs): Promise<number> {
     const path=resolve(flag),ext=extname(path);
     for(let i=0;i<pages.length;i++)outputPaths.push(i===0?path:path.slice(0,path.length-ext.length)+`.page-${i+1}`+ext);
   }
-  try{distinctPaths([inPath],outputPaths);}catch(error){
+  try{distinctPaths([inPath,...(previousFlag?[previousFlag]:[])],outputPaths);}catch(error){
     console.error("C4 output paths must be distinct and must not overwrite the input model: "+errorMessage(error));return 2;
   }
-  if((pngFlag||svgFlag)&&!chromiumAvailable()){
+  if((pngFlag||svgFlag||previousFlag)&&!chromiumAvailable()){
     console.error("Chromium is not installed for Playwright; no output written");
     return 3;
   }
   const report:Record<string,unknown>={path:outPath,title:model.title,nodes:pages.reduce((n,p)=>n+p.nodes.length,0),edges:pages.reduce((n,p)=>n+p.edges.length,0),pages:pages.length};
   try {
-    const prepared=await prepareC4Document(model,Boolean(pngFlag),Boolean(svgFlag));
+    const previousXml=previousFlag?await readFile(previousFlag,"utf8"):undefined;
+    const prepared=await prepareC4Document(model,Boolean(pngFlag||previousFlag),Boolean(svgFlag),previousXml!==undefined?{previousXml,maxCrossings:8}:{});
     await mkdir(dirname(outPath),{recursive:true});
     await writeFile(outPath,prepared.xml,"utf8");
     report.quality=prepared.quality;
@@ -648,7 +650,7 @@ function usage(): string {
     "  lv24-diagram doctor [--strict]       check node, chromium, draw.io, database, brain",
     "  lv24-diagram render <file.mmd>       lint and render to SVG/PNG",
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
-    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--title <title>]",
+    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--previous <native.drawio>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
     "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial] [--reference-profile]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
