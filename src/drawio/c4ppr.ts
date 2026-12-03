@@ -312,6 +312,7 @@ interface LayoutVariant {
   association?:boolean;
   joint?:boolean;
   jointRipup?:boolean;
+  protectLegend?:boolean;
 }
 export interface C4LayoutCandidate {
   xml: string;
@@ -346,7 +347,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   }
   emitLanes(model,plan, lines);
   emitNodes(model, plan, lines);
-  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false,variant.joint??false,variant.jointRipup??false);
+  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false,variant.joint??false,variant.jointRipup??false,variant.protectLegend??false);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
@@ -379,7 +380,9 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
     {name:"corporate-joint",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true},
     {name:"corporate-joint-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true},
     {name:"corporate-joint-ripup",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true},
-    {name:"corporate-joint-ripup-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true}
+    {name:"corporate-joint-ripup-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true},
+    {name:"corporate-joint-ripup-legend",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true},
+    {name:"corporate-joint-ripup-legend-wide",hierarchy:{aspect:1.8,gap:220,order:"affinity"},routeOrder:"longest",crossingPenalty:350,channels:true,joint:true,jointRipup:true,protectLegend:true}
   ]:[BASE_VARIANT];
   if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
     variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
@@ -710,7 +713,7 @@ export function validateModel(model: C4PprModel): void {
     throw new C4PprError("model.nodes and model.edges must be arrays");
   }
   if(model.layout!==undefined&&!["columns","adaptive","optimized","corporate"].includes(model.layout))throw new C4PprError("unknown layout profile");
-  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>16))throw new C4PprError("layoutBudget must be 1–16");
+  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>18))throw new C4PprError("layoutBudget must be 1–18");
   const ids = new Set<string>();
   for (const node of model.nodes) {
     if (typeof node.id !== "string" || node.id === "") {
@@ -892,7 +895,7 @@ export function relationshipLayerKey(edge:C4Edge):number{
 function relationshipLayerName(key:number):string{
   return [key&1?"ACL":"",key&2?"FLOW":"",key&4?"Changes":""].filter(Boolean).join(" + ")||"Other relationships";
 }
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false,joint=false,jointRipup=false): LayoutMetrics {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false,joint=false,jointRipup=false,protectLegend=false): LayoutMetrics {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=nodeDimensions(model,cell.node);
@@ -947,7 +950,11 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
     const e=model.edges[index]!;
     return {index,from:e.from,to:e.to,source:terminal(e.from,e.to),target:terminal(e.to,e.from)};
   })):undefined;
-  const labelObstacles = [...obstacles,{x:plan.legendX,y:TOP_PAD,w:LEGEND_WIDTH,h:plan.legendBottom-TOP_PAD}];
+  const legend={x:plan.legendX,y:TOP_PAD,w:LEGEND_WIDTH,h:plan.legendBottom-TOP_PAD};
+  // The legend is a real visual obstacle, not merely a label-placement zone.
+  // Keep earlier default layouts stable; enforce it in the new joint search.
+  if(protectLegend)obstacles.push(legend);
+  const labelObstacles = protectLegend?[...obstacles]:[...obstacles,legend];
   const pageBounds = {x:0,y:0,w:plan.pageWidth,h:plan.pageHeight};
   const labelSize=(edge:C4Edge)=>{
     const access=edge.access,compact=model.detail==="compact",heading=edge.numbers!==undefined?edge.numbers:edge.name;

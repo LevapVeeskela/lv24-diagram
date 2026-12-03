@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { visibleNodes, validateDocumentLinks, emitExternalCandidate, buildC4Candidates, c4Pages, combineC4Pages, summarizeC4Quality, type C4LayoutCandidate } from "./c4ppr.js";
 import { elkPlacement } from "./elk-placement.js";
 import type { C4Document, C4Model } from "./c4ppr-types.js";
-import { renderDrawioPng, type DrawioRenderedPng } from "./render.js";
+import { renderDrawioPng, RenderedGeometryRejected, type DrawioRenderOptions, type DrawioRenderedPng } from "./render.js";
+
+import {repairRenderedLabels} from "./render-repair.js";
 
 interface PreparedPage {
   title: string;
@@ -16,6 +18,8 @@ interface PreparedPage {
   rejected: number;
   rendered: number;
   renderRejected: number;
+  repaired?:number;
+  repairAttempts?:number;
   baselineScore?: number;
   baselineActualScore?: number;
   external: {variant:string;status:string;reason?:string}[];
@@ -74,21 +78,35 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
       let rejected=0;
       let lastError:unknown;
       let baselineActualScore:number|undefined;
-      for(const [j,candidate] of shortlist.entries()){
+      let repairAttempts=0;
+      for(const [j,original] of shortlist.entries()){
+        let candidate=original,repaired=0;
         const path=join(dir,`${i}-${j}.png`);
         try{
           const svgPath=path+".svg";
-          const rendered=await renderDrawioPng(candidate.xml,path,{
+          const renderOptions:DrawioRenderOptions={
             ...(withSvg?{svgOut:svgPath}:{}),
             ...(page.relationshipLayers?{verifyLayers:true}:{}),
             ...(page.rasterScale==="native"?{viewportWidth:Math.max(2200,candidate.canvas.width+60),viewportHeight:Math.max(1400,candidate.canvas.height+60),minScale:0.99}:{}),
             expectedGeometry:{nodes:visibleNodes(page).length,edges:page.edges.length,strict:page.quality!=="review",nodeNames:[...visibleNodes(page).map(n=>n.name),...(page.boundaryMetadata??[]).map(m=>m.name??m.lane)]}
-          });
+          };
+          let rendered:DrawioRenderedPng;
+          for(;;){
+            try{rendered=await renderDrawioPng(candidate.xml,path,renderOptions);break;}
+            catch(error){
+              if(!(error instanceof RenderedGeometryRejected)||page.layout!=="corporate"||(page.layoutBudget??0)<15||repaired>=2||repairAttempts>=8)throw error;
+              repairAttempts++;
+              const repair=repairRenderedLabels(candidate.xml,error.cells,error.audit);
+              if(!repair)throw error;
+              candidate={...candidate,xml:repair.xml,variant:original.variant+"+render-repair"};
+              repaired++;
+            }
+          }
           const png=await readFile(path);
           const svg=withSvg?await readFile(svgPath,"utf8"):undefined;
-          const ext=external.find(e=>e.variant===candidate.variant);if(ext)ext.status=rendered.geometry?.verified?"rendered-clear":"review-required";
+          const ext=external.find(e=>e.variant===original.variant);if(ext)ext.status=rendered.geometry?.verified?"rendered-clear":"review-required";
           if(candidate.xml===base?.xml)baselineActualScore=rendered.geometry?.metrics.score;
-          const next:PreparedPage={...common,candidate,png,...(svg?{svg}:{}),render:rendered,rendered:0,renderRejected:0};
+          const next:PreparedPage={...common,candidate,repaired,png,...(svg?{svg}:{}),render:rendered,rendered:0,renderRejected:0};
           const rank=(p:PreparedPage)=>{
             const metrics=p.render?.geometry?.metrics??p.candidate.metrics;
             return [p.render?.geometry?.verified?0:1,p.candidate.reviewLabels,
@@ -96,10 +114,10 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
               ...(channelMode?[ (p.render?.geometry?.labelAssociation.detached.length??0)+(p.render?.geometry?.labelAssociation.ambiguous.length??0) ]:[]),metrics.score];
           };
           if(!winner || rank(next).some((v,k)=>v<rank(winner!)[k]! && rank(next).slice(0,k).every((a,l)=>a===rank(winner!)[l])))winner=next;
-        }catch(error){rejected++;lastError=error;const ext=external.find(e=>e.variant===candidate.variant);if(ext){ext.status="render-rejected";ext.reason=error instanceof Error?error.message:String(error);}}
+        }catch(error){rejected++;lastError=error;const ext=external.find(e=>e.variant===original.variant);if(ext){ext.status="render-rejected";ext.reason=error instanceof Error?error.message:String(error);}}
       }
       if(!winner)throw new Error(`page ${i+1}: all ${shortlist.length} rendered candidates rejected: ${lastError instanceof Error?lastError.message:String(lastError)}`,{cause:lastError});
-      pages.push({...winner,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
+      pages.push({...winner,repairAttempts,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
     }
     const xml=combineC4Pages(pages.map(p=>p.candidate.xml),"pages" in model,model.title);
     const estimated=summarizeC4Quality(xml);
@@ -107,7 +125,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
     const quality={...estimated,status:withRender?(verified&&estimated.reviewLabels===0?"rendered-clear":"review-required"):estimated.status,
       renderedGeometryVerified:verified,
       layouts:pages.map(p=>({title:p.title,variant:p.candidate.variant,attempted:p.attempted,rejected:p.rejected,
-        rendered:p.rendered,renderRejected:p.renderRejected,external:p.external,baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
+        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
       layerAudits:pages.flatMap(p=>p.render?.layerAudit?[{title:p.title,...p.render.layerAudit}]:[]),
       svgAudits:pages.flatMap(p=>p.render?.svgValidation?[{title:p.title,...p.render.svgValidation}]:[]),
       renderedAudits:pages.flatMap(p=>p.render?.geometry?[{title:p.title,...p.render.geometry}]:[])};

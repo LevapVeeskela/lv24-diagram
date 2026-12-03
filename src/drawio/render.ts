@@ -38,6 +38,12 @@ export class DrawioRenderError extends Error {
   }
 }
 
+export class RenderedGeometryRejected extends DrawioRenderError {
+  constructor(readonly audit:RenderedGeometryAudit,readonly cells:RenderedCell[]){
+    super("rendered geometry rejected: "+JSON.stringify(audit));
+    this.name="RenderedGeometryRejected";
+  }
+}
 function reasonText(reason: unknown): string {
   if (reason instanceof Error) return reason.message;
   return String(reason);
@@ -364,7 +370,7 @@ export async function renderDrawioPng(
           geometry.verified=false;
         }
         if(expected?.strict && !geometry.verified) {
-          throw new DrawioRenderError("rendered geometry rejected: "+JSON.stringify(geometry));
+          throw new RenderedGeometryRejected(geometry,cells);
         }
       }
       const container = page.locator("div.mxgraph").first();
@@ -385,6 +391,7 @@ export async function renderDrawioPng(
       }
       await container.screenshot({ path: out, animations: "disabled" });
     } catch (error) {
+      if(error instanceof RenderedGeometryRejected)throw error;
       throw new DrawioRenderError(`draw.io render failed: ${await describeFailure(page)}`, error);
     }
 

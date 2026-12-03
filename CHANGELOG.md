@@ -231,3 +231,5 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add optional joint route/label reservation candidates (corporate budgets 13–14) and association-aware CSP fallback for geometrically clear but ambiguous labels.
 
 - Add bounded atomic joint route/label rip-up candidates for corporate layout budgets 15–16.
+
+- Add structured rendered-geometry rejection and bounded measured-label offset repair with mandatory strict rerender for experimental corporate budgets 15–18; add optional legend-protected routing candidates at budgets 17–18.
