@@ -245,9 +245,11 @@ const EDGE_ATTR_FIELD: Readonly<Record<string, "name" | "technology" | "format" 
 };
 
 // Simple layered layout: lanes are 320 px columns, nodes stack every 160 px.
-const LANE_WIDTH = 320;
-const ROW_STEP = 160;
+const LANE_WIDTH = 360;
+const ROW_STEP = 200;
 const TOP_PAD = 40;
+/** Space reserved at the top of a lane for its title text. */
+const LANE_TITLE_H = 30;
 const MARGIN = 40;
 const MIN_LANE_HEIGHT = 320;
 const LEGEND_WIDTH = 200;
@@ -318,13 +320,18 @@ function planLayout(model: C4PprModel): Plan {
     const inLane = model.nodes.filter((node) => node.lane === laneName);
     for (const [row, node] of inLane.entries()) {
       const element = C4PPR_STYLES.elements[node.kind];
+      // Child coordinates are RELATIVE to the lane container: centre
+      // horizontally inside the lane, stack from just below the lane title.
       nodes.push({
         node,
         parent: `lane_${laneIndex}`,
-        x: laneIndex * LANE_WIDTH + (LANE_WIDTH - element.w) / 2,
-        y: TOP_PAD + row * ROW_STEP,
+        x: (LANE_WIDTH - element.w) / 2,
+        y: LANE_TITLE_H + row * ROW_STEP,
       });
-      maxNodeBottom = Math.max(maxNodeBottom, TOP_PAD + row * ROW_STEP + element.h);
+      maxNodeBottom = Math.max(
+        maxNodeBottom,
+        TOP_PAD + LANE_TITLE_H + row * ROW_STEP + element.h,
+      );
     }
     lanes.push({
       id: `lane_${laneIndex}`,
@@ -332,7 +339,7 @@ function planLayout(model: C4PprModel): Plan {
       x: laneIndex * LANE_WIDTH,
       y: 0,
       w: LANE_WIDTH,
-      h: Math.max(MIN_LANE_HEIGHT, TOP_PAD + inLane.length * ROW_STEP),
+      h: Math.max(MIN_LANE_HEIGHT, LANE_TITLE_H + inLane.length * ROW_STEP + MARGIN),
     });
   });
 
@@ -467,8 +474,8 @@ function emitEdges(model: C4PprModel, lines: string[]): void {
     const stroke = C4PPR_STYLES.lifecycle[edge.lifecycle ?? "existing"];
     const style =
       kind === "flow"
-        ? `endArrow=classicThin;strokeColor=${stroke};edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;html=1;`
-        : `endArrow=classicThin;strokeWidth=2;strokeColor=${stroke};edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;html=1;`;
+        ? `endArrow=classicThin;strokeColor=${stroke};edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;html=1;labelBackgroundColor=none;fontSize=11;`
+        : `endArrow=classicThin;strokeWidth=2;strokeColor=${stroke};edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;html=1;labelBackgroundColor=none;fontSize=11;`;
     const attrs = EDGE_ATTRS[kind].map((attr) => ` ${attr}="${esc(edgeAttrValue(edge, attr))}"`).join("");
     lines.push(
       `        <object label="${esc(edgeLabel(kind))}" placeholders="1"${attrs} id="edge_${index + 1}">`,
@@ -541,7 +548,9 @@ function elementStyle(kind: C4NodeKind, lifecycle: Lifecycle | undefined): strin
   const parts: string[] = ["html=1", "whiteSpace=wrap", "metaEdit=1", "strokeWidth=3"];
   switch (element.shape) {
     case "mxgraph.c4.person2":
-      parts.push("shape=mxgraph.c4.person2", "verticalLabelPosition=bottom", "verticalAlign=top");
+      // The label stays INSIDE the dark figure (white text); the default bottom
+      // placement puts it on the white canvas where #fff is invisible.
+      parts.push("shape=mxgraph.c4.person2", "verticalAlign=middle");
       break;
     case "cylinder3":
       parts.push("shape=cylinder3", "boundedLbl=1", "backgroundOutline=1", "size=15");

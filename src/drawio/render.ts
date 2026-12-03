@@ -120,6 +120,7 @@ async function startAssetServer(html: string): Promise<AssetServer> {
   const shapesRoot = join(dir, "shapes");
 
   const server = createServer((request, response) => {
+    process.env.GOSHRAW && console.error(`[render] GET ${request.url}`);
     void serveAsset(request, response, { html, viewer, stencils, shapesRoot }).catch(() => {
       if (!response.headersSent) response.writeHead(404);
       response.end();
@@ -184,8 +185,9 @@ async function serveAsset(request: IncomingMessage, response: ServerResponse, ta
 
 /** Reads a shape file from assets/drawio/shapes/, refusing path escapes. */
 async function readShapeFile(shapesRoot: string, relative: string): Promise<Buffer | undefined> {
-  if (relative.includes("\0") || relative.includes("..")) return undefined;
-  const file = resolve(shapesRoot, decodeURIComponent(relative));
+  const clean = relative.replace(/^\/+/, "");
+  if (clean.includes("\0") || clean.includes("..")) return undefined;
+  const file = resolve(shapesRoot, decodeURIComponent(clean));
   if (file !== shapesRoot && !file.startsWith(shapesRoot + sep)) return undefined;
   return readFile(file).catch(() => undefined);
 }
