@@ -58,3 +58,19 @@ test("diff overlay marks semantic changes without asserting new access",async()=
  assert.equal(d.overlay.edges[0]!.access?.evidence,"proposed");
  assert.equal(d.overlay.edges[1]!.access,undefined);
 });
+
+test("geometry-only guard rejects a semantic ACL change",async()=>{
+ const {assertGeometryOnly}=await import("../src/drawio/c4-export.js");
+ const m:C4Model={...b,nodes:[...b.nodes,{id:"c",kind:"system",name:"C"}],edges:[{from:"b",to:"c",sourceId:"read",access:{modes:["R"],evidence:"observed"}}]};
+ const xml=emitC4Drawio(m);
+ assert.doesNotThrow(()=>assertGeometryOnly(xml,xml));
+ const changed=emitC4Drawio({...m,edges:[{...m.edges[0]!,access:{modes:["deny"],evidence:"observed"}}]});
+ assert.throws(()=>assertGeometryOnly(xml,changed),/semantic model/);
+});
+test("invalid native baseline rectangle falls back to strict ordinary layout",{skip:!chromiumAvailable()},async()=>{
+ const xml=emitC4Drawio(b).replace(/(<mxGeometry[^>]* width=")[0-9.]+("[^>]*height=)/,'$1-1$2');
+ assert.notEqual(xml,emitC4Drawio(b));
+ const r=await prepareC4Document(b,true,true,{previousXml:xml,maxCrossings:8});
+ assert.ok(r.quality.renderedGeometryVerified);
+ assert.ok(r.quality.layouts[0]!.external.some(x=>x.variant==="incremental"&&x.status==="skipped"&&x.reason?.includes("rectangle")));
+});

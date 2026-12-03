@@ -349,3 +349,37 @@ test("CLI refuses hardlinked outputs that alias an input or another output",asyn
   assert.equal(t.code,2,t.stderr);assert.equal(await readFile(other,"utf8"),"sentinel");
  });
 });
+
+test("incremental CLI cannot overwrite the baseline through a hardlink",async()=>{
+ await withTempDir(async dir=>{
+  const {link}=await import("node:fs/promises");
+  const input=join(dir,"target.json"),baseline=join(dir,"baseline.drawio"),alias=join(dir,"output.drawio");
+  await writeFile(input,JSON.stringify(MODEL));await writeFile(baseline,"baseline sentinel");await link(baseline,alias);
+  const result=await runCli(["c4","--in",input,"--previous",baseline,"--out",alias]);
+  assert.equal(result.code,2,result.stderr);assert.equal(await readFile(baseline,"utf8"),"baseline sentinel");
+ });
+});
+
+test("MCP incremental baseline forces a strict render without exporting PNG",async(t)=>{
+ const {chromiumAvailable}=await import("../src/drawio/render.js");
+ if(!chromiumAvailable()){t.skip("Chromium unavailable");return;}
+ const {emitC4Drawio}=await import("../src/drawio/c4ppr.js");
+ await withTempDir(async dir=>{
+  const server=buildServer(testRuntime(dir)),client=new Client({name:"test",version:"0.0.0"});
+  const [ct,st]=InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st),client.connect(ct)]);
+  try{
+   const model={...MODEL,layoutBudget:1},previousXml=emitC4Drawio(model);
+   const r=await client.callTool({name:"diagram_c4_drawio",arguments:{model,previousXml}});
+   assert.ok(!r.isError,JSON.stringify(r.content));
+   const result=JSON.parse(firstText(r as ToolResult));
+   assert.equal(result.quality.renderedGeometryVerified,true);
+   assert.equal(result.quality.layouts[0].stability.moved,0);
+   assert.equal(result.png,undefined);
+   assert.ok(existsSync(result.path));
+   const invalid=await client.callTool({name:"diagram_c4_drawio",arguments:{model:{...model,title:"Invalid baseline"},previousXml:"<!DOCTYPE mxfile><mxfile/>"}});
+   assert.ok(invalid.isError);
+   assert.equal(Object.keys((await readManifest(dir)).diagrams).length,1);
+  }finally{await Promise.all([server.close(),client.close()]);}
+ });
+});

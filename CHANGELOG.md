@@ -243,3 +243,5 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add native single-page incremental placement and audited unchanged-route reuse with displacement metrics and normal layout fallback.
 
 - Extend incremental native layout to uniquely matched document pages and bounded boundary growth; expose route/boundary stability and semantic evolution metrics; accept baseline XML in MCP generation.
+
+- Harden geometry-only semantic preservation, baseline fallback and candidate selection; add baseline hardlink and incremental MCP regressions.

@@ -7,6 +7,7 @@ import type { C4Document, C4Model } from "./c4ppr-types.js";
 import { renderDrawioPng, RenderedGeometryRejected, type DrawioRenderOptions, type DrawioRenderedPng } from "./render.js";
 
 import {readNativePlacement,incrementalPlacement,placementStability,reuseUnchangedRoutes,nativeBaselinePages,matchBaselinePage} from "./incremental-placement.js";
+import {importC4Drawio} from "./c4-import.js";
 import {architectureEvolution} from "./architecture-evolution.js";
 import {paretoFront} from "./pareto.js";
 import {repairRenderedRoute} from "./render-route-repair.js";
@@ -31,6 +32,14 @@ interface PreparedPage {
   stability?:ReturnType<typeof placementStability>;
   reusedRouteGeometry?:number;
   evolution?:ReturnType<typeof architectureEvolution>;
+  evolutionUnavailable?:string;
+}
+
+/** Geometry-only edits must not change the complete imported semantic model. */
+export function assertGeometryOnly(before:string,after:string):void{
+  const a=importC4Drawio(before),b=importC4Drawio(after);
+  if(!a.complete||!b.complete||JSON.stringify(a.document)!==JSON.stringify(b.document))
+    throw new Error("geometry edit did not preserve the complete semantic model");
 }
 
 /** Stage all pages before the caller writes final files. The same chosen XML is
@@ -47,14 +56,16 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
     for(const [i,page] of c4Pages(model).entries()){
       const match=baselines?matchBaselinePage(baselines,page,c4Pages(model).length===1):undefined;
       const uniqueTarget=c4Pages(model).filter(p=>p.kind===page.kind&&p.title===page.title).length===1;
-      const previous=match&&uniqueTarget?readNativePlacement(match.xml):undefined;
+      let previous:ReturnType<typeof readNativePlacement>|undefined,baselineError:string|undefined;
+      if(match&&uniqueTarget)try{previous=readNativePlacement(match.xml);}
+      catch(e){baselineError=e instanceof Error?e.message:String(e);}
       const hybrid=page.layoutEngine==="hybrid"&&page.layout!=="columns"&&page.layout!=="adaptive";
       const search=buildC4Candidates(page,hybrid||Boolean(previous));
       const base=search.candidates.find(c=>c.variant==="baseline");
       const external:PreparedPage["external"]=[];
       const extra:C4LayoutCandidate[]=[];
       const reusedByVariant=new Map<string,number>();
-      if(baselines&&!previous)external.push({variant:"incremental",status:"skipped",reason:"unmatched, ambiguous or navigation-dependent page"});
+      if(baselines&&!previous)external.push({variant:"incremental",status:"skipped",reason:baselineError??"unmatched, ambiguous or navigation-dependent page"});
       if(previous)for(const growth of [false,true]){
         const variant=growth?"incremental-growth":"incremental";
         try{
@@ -63,6 +74,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           extra.push(candidate);
           const reuse=reuseUnchangedRoutes(previous,match!.xml,candidate.xml);
           if(reuse.reused){
+            assertGeometryOnly(candidate.xml,reuse.xml);
             const name=variant+"-reused-routes";
             extra.push({...candidate,xml:reuse.xml,variant:name});
             reusedByVariant.set(name,reuse.reused);
@@ -110,7 +122,10 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
         if(associated&&!shortlist.includes(associated))shortlist.push(associated);
         for(const c of unique.filter(c=>c.variant.startsWith("corporate-joint")))if(!shortlist.includes(c))shortlist.push(c);
       }
-      if(base&&!shortlist.some(c=>c.xml===base.xml))shortlist[shortlist.length-1]=base;
+      if(base&&(!capacityMode||page.rasterScale!=="native"||nativeFits(base))&&!shortlist.some(c=>c.xml===base.xml)){
+        if(!shortlist.length||channelMode)shortlist.push(base);
+        else shortlist[shortlist.length-1]=base;
+      }
       for(const candidate of extra)if((!capacityMode||page.rasterScale!=="native"||nativeFits(candidate))&&!shortlist.some(c=>c.xml===candidate.xml))shortlist.push(candidate);
       if(!shortlist.length)throw new Error("no candidate fits the native viewport budget; partition the model");
       // Ensure compact and low-crossing extremes are considered, without
@@ -148,6 +163,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
               const repair=repairRenderedLabels(candidate.xml,error.cells,error.audit)??
                 ((page.layoutBudget??0)>=19&&error.translation?repairRenderedRoute(candidate.xml,error.cells,error.audit,error.translation):undefined);
               if(!repair)throw error;
+              assertGeometryOnly(candidate.xml,repair.xml);
               candidate={...candidate,xml:repair.xml,variant:original.variant+"+render-repair"};
               repaired++;
             }
@@ -173,7 +189,10 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
         }catch(error){rejected++;lastError=error;const ext=external.find(e=>e.variant===original.variant);if(ext){ext.status="render-rejected";ext.reason=error instanceof Error?error.message:String(error);}}
       }
       if(!winner)throw new Error(`page ${i+1}: all ${shortlist.length} rendered candidates rejected: ${lastError instanceof Error?lastError.message:String(lastError)}`,{cause:lastError});
-      pages.push({...winner,...(previous?{evolution:architectureEvolution(match!.xml,winner.candidate.xml)}:{}),...(capacityMode?{tradeoffs:paretoFront(evaluated,c=>[c.crossings,c.area,c.associationWarnings])}:{}),repairAttempts,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
+      let evolution:PreparedPage["evolution"],evolutionUnavailable:string|undefined;
+      if(previous)try{evolution=architectureEvolution(match!.xml,winner.candidate.xml);}
+      catch(e){evolutionUnavailable=e instanceof Error?e.message:String(e);}
+      pages.push({...winner,...(evolution?{evolution}:{}),...(evolutionUnavailable?{evolutionUnavailable}:{}),...(capacityMode?{tradeoffs:paretoFront(evaluated,c=>[c.crossings,c.area,c.associationWarnings])}:{}),repairAttempts,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
     }
     const xml=combineC4Pages(pages.map(p=>p.candidate.xml),"pages" in model,model.title);
     const estimated=summarizeC4Quality(xml);
@@ -181,7 +200,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
     const quality={...estimated,status:withRender?(verified&&estimated.reviewLabels===0?"rendered-clear":"review-required"):estimated.status,
       renderedGeometryVerified:verified,
       layouts:pages.map(p=>({title:p.title,variant:p.candidate.variant,attempted:p.attempted,rejected:p.rejected,
-        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,...(p.evolution?{evolution:p.evolution}:{}),...(p.stability?{stability:p.stability,reusedRouteGeometry:p.reusedRouteGeometry??0,estimatedBeforeRouteReuse:Boolean(p.reusedRouteGeometry)}:{}),...(p.tradeoffs?{tradeoffs:p.tradeoffs}:{}),baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
+        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,...(p.evolution?{evolution:p.evolution}:{}),...(p.evolutionUnavailable?{evolutionUnavailable:p.evolutionUnavailable}:{}),...(p.stability?{stability:p.stability,reusedRouteGeometry:p.reusedRouteGeometry??0,estimatedBeforeRouteReuse:Boolean(p.reusedRouteGeometry)}:{}),...(p.tradeoffs?{tradeoffs:p.tradeoffs}:{}),baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
       layerAudits:pages.flatMap(p=>p.render?.layerAudit?[{title:p.title,...p.render.layerAudit}]:[]),
       svgAudits:pages.flatMap(p=>p.render?.svgValidation?[{title:p.title,...p.render.svgValidation}]:[]),
       renderedAudits:pages.flatMap(p=>p.render?.geometry?[{title:p.title,...p.render.geometry}]:[])};
