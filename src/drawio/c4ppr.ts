@@ -245,8 +245,8 @@ const EDGE_ATTR_FIELD: Readonly<Record<string, "name" | "technology" | "format" 
 };
 
 // Simple layered layout: lanes are 320 px columns, nodes stack every 160 px.
-const LANE_WIDTH = 360;
-const ROW_STEP = 200;
+const LANE_WIDTH = 460;
+const ROW_STEP = 220;
 const TOP_PAD = 40;
 /** Space reserved at the top of a lane for its title text. */
 const LANE_TITLE_H = 30;
@@ -483,7 +483,10 @@ function emitEdges(model: C4PprModel, lines: string[]): void {
     lines.push(
       `          <mxCell style="${esc(style)}" edge="1" parent="1" source="${esc(edge.from)}" target="${esc(edge.to)}">`,
     );
-    lines.push('            <mxGeometry relative="1" as="geometry" />');
+    // Label at 25% from the source so it sits in the lane gutter, not on nodes.
+    lines.push(
+      '            <mxGeometry x="-0.5" relative="1" as="geometry"><mxPoint as="offset" y="-10" /></mxGeometry>',
+    );
     lines.push("          </mxCell>");
     lines.push("        </object>");
   }

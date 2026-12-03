@@ -61,7 +61,7 @@ const STENCIL_FILES: Readonly<Record<string, string>> = {
   "bpmn.xml": "stencils-bpmn.xml",
 };
 
-const DEFAULT_VIEWPORT = { width: 1280, height: 900 } as const;
+const DEFAULT_VIEWPORT = { width: 2200, height: 1400 } as const;
 /** Local resources resolve in milliseconds; this only caps a wedged viewer. */
 const RENDER_TIMEOUT_MS = 20_000;
 /** Grace period after the diagram SVG appears, so late stencil redraws land. */
