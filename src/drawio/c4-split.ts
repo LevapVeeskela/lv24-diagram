@@ -15,7 +15,7 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
   if(!model.nodes.length)throw new Error("cannot split an empty architecture");
   if(model.nodes.length>5000||model.edges.length>20000)throw new Error("split input exceeds 5000 nodes / 20000 edges");
   const nodes=new Map(model.nodes.map(n=>[n.id,n]));
-  const lanes=[...new Set([...(model.lanes??[]),...model.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent])])];
+  const lanes=[...new Set([...(model.lanes??[]),...model.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent]),...(model.boundaryMetadata??[]).map(m=>m.lane)])];
   const laneOrder=new Map(lanes.map((name,i)=>[name,i]));
   const parent=new Map((model.laneParents??[]).map(p=>[p.lane,p.parent]));
   const group=(id:string)=>nodes.get(id)?.lane;
@@ -51,9 +51,9 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
     const selected=[...part.edgeIndices].sort((a,b)=>a-b);
     selected.forEach(index=>{if(edgePage.has(index))throw new Error("split duplicated relationship");edgePage.set(index,page);});
     // Keep original metadata (including evidence and access) unchanged.
-    const {lanes:_,laneParents:__,...base}=model;
+    const {lanes:_,laneParents:__,boundaryMetadata:___,...base}=model;
     const view:C4Model={...base,title:model.title+" — "+page+"/"+parts.length,detail:"compact",nodes:own,edges:selected.map(index=>model.edges[index]!),
-      ...(own.every(n=>n.lane!==undefined)&&pageLanes.length?{lanes:pageLanes}:{}),...(laneParents.length?{laneParents}:{})};
+      ...(own.every(n=>n.lane!==undefined)&&pageLanes.length?{lanes:pageLanes}:{}),...(laneParents.length?{laneParents}:{}),...(model.boundaryMetadata?{boundaryMetadata:model.boundaryMetadata.filter(m=>needed.has(m.lane))}:{})};
     return view;
   });
   if(primary.size!==model.nodes.length||edgePage.size!==model.edges.length)throw new Error("split coverage mismatch");

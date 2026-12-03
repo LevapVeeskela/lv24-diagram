@@ -184,6 +184,12 @@ export const C4PPR_STYLES: Readonly<{
     "external-reference-marker": {title:"External reference marker",shape:"ellipse",fill:"#ADB8C7",font:"#000",w:84,h:84,attrs:["c4Name"]},
     "neutral-reference-marker": {title:"Neutral reference marker",shape:"ellipse",fill:"#7E8691",font:"#fff",w:84,h:84,attrs:["c4Name"]},
     "boundary-endpoint": {title:"Boundary endpoint proxy (not a deployed node)",shape:"rounded-box",fill:"#FFFFFF",font:"#000",w:240,h:100,attrs:["c4Name","c4Description"]},
+    annotation:{title:"Annotation",shape:"rounded-box",fill:"#F3F4F6",font:"#000",w:180,h:100,attrs:["c4Name","c4Description"]},
+    "annotation-warning":{title:"Warning annotation",shape:"rounded-box",fill:"#FDECEC",font:"#8B1111",w:180,h:100,attrs:["c4Name","c4Description"]},
+    "annotation-info":{title:"Information annotation",shape:"rounded-box",fill:"#E7F6FE",font:"#06315C",w:180,h:100,attrs:["c4Name","c4Description"]},
+    "ext-terminal":{title:"External terminal",shape:"rounded-box",fill:"#ADB8C7",font:"#000",w:240,h:120,attrs:["c4Name","c4Type","c4Technology","c4Description"]},
+    "ext-file-storage":{title:"External file storage",shape:"folder",fill:"#ADB8C7",font:"#000",w:240,h:120,attrs:["c4Name","c4Type","c4Technology","c4Description"]},
+    "ext-web-app":{title:"External web application",shape:"rounded-box",fill:"#ADB8C7",font:"#000",w:240,h:120,attrs:["c4Name","c4Type","c4Technology","c4Description"]},
     "deployment-node": {
       title: "Deployment Node",
       shape: "dashed-container",
@@ -232,6 +238,12 @@ const NODE_KINDS: readonly C4NodeKind[] = [
   "external-reference-marker",
   "neutral-reference-marker",
   "boundary-endpoint",
+  "annotation",
+  "annotation-warning",
+  "annotation-info",
+  "ext-terminal",
+  "ext-file-storage",
+  "ext-web-app",
   "deployment-node",
   "info",
 ];
@@ -305,7 +317,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   lines.push('<mxfile host="lv24-diagram">');
   lines.push(`  <diagram id="c4-ppr" name="${esc(model.title)}">`);
   lines.push(
-    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}" c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}" c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}">`,
+    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}" c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}" c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}" c4DirectBoundaryEndpoints="${model.directBoundaryEndpoints?"1":"0"}">`,
   );
   lines.push("      <root>");
   lines.push('        <mxCell id="0" />');
@@ -400,6 +412,27 @@ export function combineC4Pages(xmlPages:readonly string[],multi:boolean,title?:s
   return '<mxfile host="lv24-diagram"'+(title?' c4DocumentTitle="'+esc(title)+'"':"")+'>\n' + pages.join("\n") + '\n</mxfile>';
 }
 
+/** Boundary descriptors remain stable logical endpoints; never draw them as nodes in direct mode. */
+export const visibleNodes=(model:C4Model)=>model.nodes.filter(n=>!model.directBoundaryEndpoints||n.kind!=="boundary-endpoint");
+export const boundaryDescriptors=(model:C4Model)=>model.directBoundaryEndpoints?model.nodes.filter(n=>n.kind==="boundary-endpoint"):[];
+function boundaryLines(model:C4Model,lane:string):string[]{
+  const meta=model.boundaryMetadata?.find(m=>m.lane===lane);
+  return [meta?.name??lane,...(meta?.instances?["Instances: "+meta.instances]:[]),
+    ...(meta?.type?["["+meta.type+"]"]:[]),...(model.detail!=="compact"&&meta?.specifications?[meta.specifications]:[]),
+    ...(model.detail!=="compact"&&meta?.description?[meta.description]:[])].flatMap(s=>s.split(/\r?\n/));
+}
+export function boundaryCaptionHeight(model:C4Model,lane:string,width:number):number{
+  if(!model.boundaryMetadata?.some(m=>m.lane===lane))return model.boundaryStyle==="footer"?32:30;
+  const perLine=Math.max(10,Math.floor((width-24)/7));
+  const lines=boundaryLines(model,lane).reduce((sum,s)=>sum+Math.max(1,Math.ceil(s.length/perLine)),0);
+  const height=16+lines*16;
+  if(height>600)throw new C4PprError("boundary caption exceeds visible size budget; use compact detail");
+  return Math.max(32,height);
+}
+export function boundaryLabel(model:C4Model,lane:string):string{
+  const lines=boundaryLines(model,lane).map(escapeLabelText);
+  return lines.length===1?lines[0]!:lines.map((line,i)=>i===0?"<b>"+line+"</b>":"<div>"+line+"</div>").join("");
+}
 interface LaneCell {
   parent?: string;
   id: string;
@@ -416,6 +449,7 @@ export function nodeDimensions(model:C4Model,node:C4Node):{w:number;h:number}{
   const base=C4PPR_STYLES.elements[node.kind];
   if(model.nodeSizing!=="adaptive")return {w:base.w,h:base.h};
   const fields=[node.name];
+  if(node.kind.startsWith("annotation"))fields.push("Annotation");
   if(model.detail==="compact"){if(node.summary)fields.push(node.summary);}
   else if(node.kind==="deployment-node")fields.push("[instances: "+(node.instances??"")+"]",node.specifications??"");
   else {
@@ -460,11 +494,12 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
   // so that a plain C4Model (no `lanes`) still renders bounded subsystem columns.
   const laneNames =
     model.lanes ??
-    [...new Set([...model.nodes.map((node) => node.lane).filter((lane): lane is string => Boolean(lane)),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent])])];
+    [...new Set([...model.nodes.map((node) => node.lane).filter((lane): lane is string => Boolean(lane)),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent]),...(model.boundaryMetadata??[]).map(m=>m.lane)])];
   const adaptive = model.layout !== "columns";
+  const realNodes=visibleNodes(model);
   const titleHeight = 80;
   const gap=variant.gap??LANE_GAP;
-  const dimensions=model.nodes.map(n=>nodeDimensions(model,n));
+  const dimensions=realNodes.map(n=>nodeDimensions(model,n));
   const maxW=Math.max(0,...dimensions.map(n=>n.w)),maxH=Math.max(0,...dimensions.map(n=>n.h));
   const adaptiveSizes=model.nodeSizing==="adaptive";
   const laneWidth=adaptiveSizes?Math.max(LANE_WIDTH,maxW+120):LANE_WIDTH,columnStep=adaptiveSizes?Math.max(360,maxW+100):360,rowStep=adaptiveSizes?Math.max(ROW_STEP,maxH+100):ROW_STEP;
@@ -485,10 +520,12 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
   let maxNodeBottom = TOP_PAD;
 
   layoutGroups.forEach((laneName, laneIndex) => {
-    const inLane = orderNodes(model.nodes.filter((node) => node.lane === laneName));
+    const inLane = orderNodes(realNodes.filter((node) => node.lane === laneName));
     const columns = adaptive ? Math.min(Math.max(1,inLane.length),variant.nodeColumns??Math.min(3, Math.max(1, Math.ceil(Math.sqrt(inLane.length / 2))))) : 1;
     const width = laneWidth + (columns - 1) * columnStep;
     const rows = Math.ceil(inLane.length / columns);
+    const caption=boundaryCaptionHeight(model,laneName,width);
+    const top=model.boundaryStyle==="footer"?titleHeight:Math.max(titleHeight,caption+32);
     for (const [row, node] of inLane.entries()) {
       const element = nodeDimensions(model,node);
       // Child coordinates are RELATIVE to the lane container: centre
@@ -497,11 +534,11 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
         node,
         parent: `lane_${laneIndex}`,
         x: (laneWidth - element.w) / 2 + (row % columns) * columnStep,
-        y: titleHeight + Math.floor(row / columns) * rowStep,
+        y: top + Math.floor(row / columns) * rowStep,
       });
       maxNodeBottom = Math.max(
         maxNodeBottom,
-        TOP_PAD + titleHeight + Math.floor(row / columns) * rowStep + element.h,
+        TOP_PAD + top + Math.floor(row / columns) * rowStep + element.h,
       );
     }
     lanes.push({
@@ -510,12 +547,12 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
       x: adaptive ? nextX : laneIndex * (laneWidth + gap),
       y: 0,
       w: width,
-      h: Math.max(MIN_LANE_HEIGHT, titleHeight + rows * rowStep + MARGIN),
+      h: Math.max(MIN_LANE_HEIGHT, top + rows * rowStep + MARGIN+(model.boundaryStyle==="footer"?Math.max(0,caption-32):0)),
     });
     nextX += width + gap;
   });
 
-  const rootNodes = orderNodes(model.nodes.filter(node => node.lane === undefined || laneNames.length === 0));
+  const rootNodes = orderNodes(realNodes.filter(node => node.lane === undefined || laneNames.length === 0));
   const rootColumns = adaptive ? Math.min(Math.max(1,rootNodes.length),variant.nodeColumns??Math.max(1, Math.ceil(Math.sqrt(rootNodes.length)))) : 1;
   const rootX = laneNames.length ? nextX : MARGIN;
   for (const [row, node] of rootNodes.entries()) {
@@ -544,7 +581,7 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
       for(const child of kids)size(child);
       if(!kids.length)return;
       const childColumns=adaptive?Math.min(kids.length,2):1;
-      const directBottom=Math.max(titleHeight,...(direct.get(lane.id)??[]).map(n=>n.y+nodeDimensions(model,n.node).h+MARGIN));
+      const directBottom=Math.max(model.boundaryStyle==="footer"?titleHeight:Math.max(titleHeight,boundaryCaptionHeight(model,lane.name,lane.w)+32),...(direct.get(lane.id)??[]).map(n=>n.y+nodeDimensions(model,n.node).h+MARGIN));
       const widths=Array.from({length:childColumns},(_,col)=>Math.max(...kids.filter((_,i)=>i%childColumns===col).map(l=>l.w)));
       const heights=Array.from({length:Math.ceil(kids.length/childColumns)},(_,row)=>Math.max(...kids.slice(row*childColumns,(row+1)*childColumns).map(l=>l.h)));
       kids.forEach((k,i)=>{
@@ -552,7 +589,7 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
         k.y=directBottom+gap+heights.slice(0,Math.floor(i/childColumns)).reduce((a,b)=>a+b+gap,0);
       });
       lane.w=Math.max(lane.w,Math.max(...kids.map(k=>k.x+k.w))+MARGIN);
-      lane.h=Math.max(lane.h,Math.max(...kids.map(k=>k.y+k.h))+MARGIN);
+      lane.h=Math.max(lane.h,Math.max(...kids.map(k=>k.y+k.h))+MARGIN+(model.boundaryStyle==="footer"?Math.max(0,boundaryCaptionHeight(model,lane.name,lane.w)-32):0));
     };
     roots.forEach(size);
     const columns=adaptive?Math.min(roots.length,variant.groupColumns??Math.ceil(Math.sqrt(roots.length))):roots.length;
@@ -604,7 +641,7 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
   const laneRight = lanes.reduce((max, lane) => Math.max(max, lane.x + lane.w), 0);
   const rootRight = rootNodes.length ? Math.max(...nodes.filter(n=>n.parent==="1").map(n=>n.x+nodeDimensions(model,n.node).w)) : 0;
   const legendX = Math.max(laneRight, rootRight) + MARGIN;
-  const usedKinds = NODE_KINDS.filter((kind) => model.nodes.some((node) => node.kind === kind));
+  const usedKinds = NODE_KINDS.filter((kind) => realNodes.some((node) => node.kind === kind));
   const legendRows = usedKinds.length + visibleLifecycles(model).length + (model.edges.some(edge => edge.access) ? 8 : 0) + (model.state ? 1 : 0);
   const legendBottom = TOP_PAD + 28 + legendRows * 28;
   const laneBottom = lanes.reduce((max, lane) => Math.max(max, lane.y + lane.h), 0);
@@ -654,6 +691,22 @@ export function validateModel(model: C4PprModel): void {
       throw new C4PprError(`duplicate node id "${node.id}"`);
     }
     ids.add(node.id);
+  }
+  if(model.directBoundaryEndpoints){
+    const seen=new Set<string>();
+    for(const n of boundaryDescriptors(model)){
+      if(!n.lane||seen.has(n.lane)||n.pageLink!==undefined||n.num!==undefined||Object.values(n).some(v=>typeof v!=="string"))throw new C4PprError("direct endpoint requires one unnumbered descriptor per boundary");
+      seen.add(n.lane);
+    }
+  }
+  if(model.boundaryMetadata!==undefined){
+    const allowed=new Set([...(model.lanes??[]),...model.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent])]);
+    const seen=new Set<string>();
+    if(!Array.isArray(model.boundaryMetadata))throw new C4PprError("boundaryMetadata must be an array");
+    for(const meta of model.boundaryMetadata){
+      if(!allowed.has(meta.lane)||seen.has(meta.lane)||Object.values(meta).some(v=>typeof v!=="string"))throw new C4PprError("invalid or duplicate boundary metadata");
+      seen.add(meta.lane);
+    }
   }
   if (model.lanes !== undefined) {
     if (!Array.isArray(model.lanes)) {
@@ -722,8 +775,11 @@ function emitLanes(model:C4Model,plan: Plan, lines: string[]): void {
   const depth=(l:LaneCell):number=>l.parent?1+depth(byId.get(l.parent)!):0;
   for (const lane of [...plan.lanes].sort((a,b)=>depth(a)-depth(b))) {
     const parent=lane.parent?byId.get(lane.parent):undefined;
+    const meta=model.boundaryMetadata?.find(m=>m.lane===lane.name);
+    const endpoint=boundaryDescriptors(model).find(n=>n.lane===lane.name);
+    const label=boundaryLabel(model,lane.name);
     lines.push(
-      `        <mxCell id="${lane.id}" value="${esc(escapeLabelText(lane.name))}" c4Boundary="1"${escapeLabelText(lane.name)!==lane.name?` c4BoundaryName="${esc(lane.name)}"`:""} style="html=1;whiteSpace=wrap;container=1;collapsible=0;fillColor=none;fontStyle=1;fontColor=#000000;${model.boundaryStyle==="footer"?"rounded=1;arcSize=4;dashed=1;dashPattern=8 4;strokeColor=#06315C;strokeWidth=1.5;verticalAlign=bottom;align=left;spacingLeft=8;spacingBottom=8;fontSize=11;":"verticalAlign=top;fontSize=14;"}" vertex="1" parent="${lane.parent??"1"}">`,
+      `        <mxCell id="${lane.id}" value="${esc(label)}" c4Boundary="1"${label!==lane.name?` c4BoundaryName="${esc(lane.name)}"`:""}${meta?` c4BoundaryMetadata="${esc(JSON.stringify(meta))}"`:""}${endpoint?` c4EndpointDescriptor="${esc(JSON.stringify(endpoint))}"`:""} style="html=1;whiteSpace=wrap;container=1;collapsible=0;fillColor=none;fontStyle=1;fontColor=#000000;${model.boundaryStyle==="footer"?"rounded=1;arcSize=4;dashed=1;dashPattern=8 4;strokeColor=#06315C;strokeWidth=1.5;verticalAlign=bottom;align=left;spacingLeft=8;spacingBottom=8;fontSize=11;":"verticalAlign=top;fontSize=14;"}" vertex="1" parent="${lane.parent??"1"}">`,
     );
     lines.push(
       `          <mxGeometry x="${lane.x-(parent?.x??0)}" y="${lane.y-(parent?.y??0)}" width="${lane.w}" height="${lane.h}" as="geometry" />`,
@@ -736,7 +792,7 @@ function emitLanes(model:C4Model,plan: Plan, lines: string[]): void {
  * Keep the authoritative fields unchanged; derive escaped display fields only
  * when needed. Draw.io editing tools must update both on such fields. */
 export function escapeLabelText(value:string):string {
-  return value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+  return value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replace(/\r\n|\r|\n/g,"<br/>").replaceAll("\t"," ");
 }
 function safeLabel(label:string,values:Record<string,string|undefined>){
   let extra="";
@@ -760,7 +816,7 @@ function emitNodes(model: C4PprModel, plan: Plan, lines: string[]): void {
       (node.num!==undefined?` c4Num="${esc(node.num)}"`:"")+
       (node.pageLink!==undefined?` link="data:page/id,c4-ppr-${node.pageLink}"`:"");
     const compact = model.detail === "compact";
-    const label = (node.kind==="boundary-endpoint"?"<b>%c4Name%</b><div>[Boundary endpoint proxy]</div>":compact ? "<b>%c4Name%</b>" + (node.summary ? "<div>%c4Summary%</div>" : "") : nodeLabel(node.kind)) +
+    const label = (node.kind.startsWith("annotation")?annotationLabel(node.kind)+(node.description&&model.detail!=="compact"?"<div>%c4Description%</div>":""):node.kind==="boundary-endpoint"?"<b>%c4Name%</b><div>[Boundary endpoint proxy]</div>":compact ? "<b>%c4Name%</b>" + (node.summary ? "<div>%c4Summary%</div>" : "") : nodeLabel(node.kind)) +
       (node.evidence ? "<div>[%c4Evidence%]</div>" : "");
     const display=safeLabel(label,{...Object.fromEntries(Object.keys(NODE_ATTR_FIELD).map(k=>[k,nodeAttrValue(node,k)])),c4Summary:node.summary,c4Evidence:node.evidence});
     lines.push(
@@ -807,10 +863,30 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
   }
   const used: Point[][]=[];
   const obstacles=[...rectangles.values()];
+  const descriptors=new Map(boundaryDescriptors(model).map(n=>[n.id,n]));
+  for(const n of descriptors.values()){
+    const lane=plan.lanes.find(l=>l.name===n.lane)!;
+    rectangles.set(n.id,{x:lane.x,y:lane.y,w:lane.w,h:lane.h,
+      ports:[.15,.3,.5,.7,.85].flatMap(f=>[{x:0,y:f},{x:1,y:f},{x:f,y:0},...(model.boundaryStyle==="footer"?[]:[{x:f,y:1}])])});
+  }
+  const parents=new Map((model.laneParents??[]).map(p=>[p.lane,p.parent]));
+  const inside=(endpoint:string,lane:string)=>{
+    let owner=model.nodes.find(n=>n.id===endpoint)?.lane;
+    if(descriptors.get(endpoint)?.lane===lane)return false;
+    while(owner){if(owner===lane)return true;owner=parents.get(owner);}
+    return false;
+  };
+  const terminal=(id:string,other:string)=>{
+    const r=rectangles.get(id)!,d=descriptors.get(id);
+    return d?{...r,inward:inside(other,d.lane!)}:r;
+  };
+  const cellId=(id:string)=>descriptors.has(id)?plan.lanes.find(l=>l.name===descriptors.get(id)!.lane)!.id:id;
   // Boundary title labels are obstacles too: route outside their text area.
   for (const lane of plan.lanes) {
     const w=Math.min(lane.w-40,Math.max(80,lane.name.length*9+20));
-    obstacles.push(model.boundaryStyle==="footer"?{x:lane.x+4,y:lane.y+lane.h-32,w:lane.w-8,h:30}:{x:lane.x+(lane.w-w)/2,y:lane.y+4,w,h:24});
+    const caption=boundaryCaptionHeight(model,lane.name,lane.w);
+    const hasMeta=model.boundaryMetadata?.some(m=>m.lane===lane.name);
+    obstacles.push(model.boundaryStyle==="footer"?{x:lane.x+4,y:lane.y+lane.h-caption,w:lane.w-8,h:caption-2}:hasMeta?{x:lane.x+4,y:lane.y+4,w:lane.w-8,h:caption}:{x:lane.x+(lane.w-w)/2,y:lane.y+4,w,h:24});
   }
   // Protect the actual numbered caption area as well as the body.
   for (const cell of plan.nodes) if (cell.node.num) {
@@ -827,7 +903,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
   const routes=new Map<number,{route:NonNullable<ReturnType<typeof routeOrthogonal>>;path:Point[]}>();
   for(const index of indices){
     const edge=model.edges[index]!;
-    const source=rectangles.get(edge.from)!, target=rectangles.get(edge.to)!;
+    const source=terminal(edge.from,edge.to), target=edge.from===edge.to?source:terminal(edge.to,edge.from);
     const route=routeOrthogonal(source,target,obstacles,used,crossingPenalty,avoidShared);
     if(!route) throw new C4PprError(`cannot route edge #${index} without crossing a node`);
     const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
@@ -888,14 +964,14 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
       `        <object label="${esc(display.html)}" placeholders="1"${attrs}${display.extra}${placement?.crowded ? ' c4LabelPlacement="review"' : ""} id="edge_${index + 1}">`,
     );
     lines.push(
-      `          <mxCell style="${esc(style)}" edge="1" parent="${model.relationshipLayers?"relation_layer_"+relationshipLayerKey(edge):"1"}" source="${esc(edge.from)}" target="${esc(edge.to)}">`,
+      `          <mxCell style="${esc(style)}" edge="1" parent="${model.relationshipLayers?"relation_layer_"+relationshipLayerKey(edge):"1"}" source="${esc(cellId(edge.from))}" target="${esc(cellId(edge.to))}">`,
     );
     // Never let the viewer choose a new route silently.
     lines.push(`            <mxGeometry x="${placement?.relativeX??routed.labelX}" relative="1" as="geometry"><Array as="points">${routed.points.map(p=>`<mxPoint x="${p.x}" y="${p.y}" />`).join("")}</Array><mxPoint as="offset" x="${placement?.offset.x??0}" y="${placement?.offset.y??-12}" /></mxGeometry>`);
     lines.push("          </mxCell>");
     lines.push("        </object>");
   }
-  return measureLayout(used,[...rectangles.values()],pageBounds);
+  return measureLayout(used,[...rectangles].filter(([id])=>!descriptors.has(id)).map(([,r])=>r),pageBounds);
 }
 
 function nodeAttrValue(node: C4PprNode, attr: string): string {
@@ -978,6 +1054,9 @@ function elementStyle(kind: C4NodeKind, lifecycle: Lifecycle | undefined,enhance
     case "ellipse":
       parts.push("ellipse","perimeter=ellipsePerimeter","verticalAlign=middle","fontSize=10");
       break;
+    case "folder":
+      parts.push("shape=folder","tabWidth=48","tabHeight=14");
+      break;
     case "cylinder3":
       parts.push("shape=cylinder3", "boundedLbl=1", "backgroundOutline=1", "size=15");
       if (element.direction !== undefined) parts.push(`direction=${element.direction}`);
@@ -1004,6 +1083,10 @@ function elementStyle(kind: C4NodeKind, lifecycle: Lifecycle | undefined,enhance
   return parts.join(";");
 }
 
+function annotationLabel(kind:C4NodeKind):string{
+  const title=kind==="annotation-warning"?"&#9888; Warning":kind==="annotation-info"?"&#9432; Information":"Annotation";
+  return "<b>"+title+"</b><div>%c4Name%</div>";
+}
 function nodeLabel(kind: C4NodeKind): string {
   if (kind==="boundary-endpoint")return "<b>%c4Name%</b><div>[Boundary endpoint proxy]</div>";
   if (C4PPR_STYLES.elements[kind].shape==="ellipse")return "<b>%c4Name%</b>";
@@ -1029,5 +1112,8 @@ function esc(value: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
+    .replaceAll("'", "&apos;")
+    .replaceAll("\t", "&#9;")
+    .replaceAll("\n", "&#10;")
+    .replaceAll("\r", "&#13;");
 }

@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateDocumentLinks, emitExternalCandidate, buildC4Candidates, c4Pages, combineC4Pages, summarizeC4Quality, type C4LayoutCandidate } from "./c4ppr.js";
+import { visibleNodes, validateDocumentLinks, emitExternalCandidate, buildC4Candidates, c4Pages, combineC4Pages, summarizeC4Quality, type C4LayoutCandidate } from "./c4ppr.js";
 import { elkPlacement } from "./elk-placement.js";
 import type { C4Document, C4Model } from "./c4ppr-types.js";
 import { renderDrawioPng, type DrawioRenderedPng } from "./render.js";
@@ -74,7 +74,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
             ...(withSvg?{svgOut:svgPath}:{}),
             ...(page.relationshipLayers?{verifyLayers:true}:{}),
             ...(page.rasterScale==="native"?{viewportWidth:Math.max(2200,candidate.canvas.width+60),viewportHeight:Math.max(1400,candidate.canvas.height+60),minScale:0.99}:{}),
-            expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review",nodeNames:page.nodes.map(n=>n.name)}
+            expectedGeometry:{nodes:visibleNodes(page).length,edges:page.edges.length,strict:page.quality!=="review",nodeNames:[...visibleNodes(page).map(n=>n.name),...(page.boundaryMetadata??[]).map(m=>m.name??m.lane)]}
           });
           const png=await readFile(path);
           const svg=withSvg?await readFile(svgPath,"utf8"):undefined;

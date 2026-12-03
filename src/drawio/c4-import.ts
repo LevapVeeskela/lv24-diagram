@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
+import { inferAnnotationTone } from "./annotation-icon.js";
 import { SaxesParser } from "saxes";
-import { C4PPR_STYLES, validateModel, escapeLabelText, relationshipLayerKey } from "./c4ppr.js";
-import type { C4Model, C4Document, C4Node, C4Edge, Lifecycle, Evidence, AccessMode } from "./c4ppr-types.js";
+import { C4PPR_STYLES, validateModel, escapeLabelText, relationshipLayerKey, boundaryLabel } from "./c4ppr.js";
+import type { C4Model, C4Document, C4Node, C4Edge, Lifecycle, Evidence, AccessMode, C4BoundaryMetadata } from "./c4ppr-types.js";
 
 const MAX_BYTES=8*1024*1024;
 interface Xml { tag:string; attrs:Record<string,string>; children:Xml[]; text:string }
@@ -46,7 +47,7 @@ const evidence:Evidence[]=["observed","proposed","unknown"];
 const styleMap=(s:string)=>new Map(s.split(";").filter(p=>p.includes("=")).map(p=>[p.slice(0,p.indexOf("=")),p.slice(p.indexOf("=")+1)]));
 function inferKind(style:Map<string,string>):C4Node["kind"]|undefined {
   const fill=style.get("fillColor")?.toLowerCase(),shape=style.get("shape");
-  const candidates=kinds.filter(k=>{
+  const candidates=kinds.filter(k=>!k.startsWith("annotation")&&!["ext-terminal","ext-file-storage","ext-web-app"].includes(k)).filter(k=>{
     const e=C4PPR_STYLES.elements[k];
     return e.fill.toLowerCase()===fill && (e.shape==="rounded-box"?style.get("rounded")==="1"&&!shape:
       e.shape==="dashed-container"?style.get("container")==="1"&&style.get("dashed")==="1":
@@ -110,6 +111,14 @@ export function importC4Drawio(xml:string,referenceProfile=false){
     const isRoot=(id:string|undefined)=>!id||id==="0"||id==="1"||(referenceProfile&&(roots.has(id)||baseLayers.has(id)));
     const projectedEdges:string[]=[];
     const referenceBoundaries=new Set<string>();
+    const boundaryMetadata:C4BoundaryMetadata[]=[];
+    const direct=graph.attrs.c4DirectBoundaryEndpoints==="1"||referenceProfile;
+    const endpointCells=new Map<string,C4Node>();
+    const parseRecord=(v:string,allowed:readonly string[])=>{
+      const raw:unknown=JSON.parse(v);
+      if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.entries(raw).some(([k,val])=>!allowed.includes(k)||typeof val!=="string"))throw new Error("invalid metadata record");
+      return raw as Record<string,string>;
+    };
     for(const c of cells){
       const style=referenceStyle(c.cell.attrs.style??"");
       const referenceBoundary=referenceProfile&&c.cell.attrs.vertex==="1"&&Boolean(c.attrs.c4Name)&&style.get("container")==="1"&&style.get("dashed")==="1"&&style.get("fillColor")==="none";
@@ -119,12 +128,32 @@ export function importC4Drawio(xml:string,referenceProfile=false){
         name=c.attrs.c4Name;
         referenceBoundaries.add(c.id);
         warn("inferred","transparent dashed container projected as boundary",c.id);
-        if(c.attrs.c4Type||c.attrs.c4Instances||c.attrs.c4Specifications)warn("loss","boundary metadata retained in source inventory only",c.id);
+
         if(name&&names.has(name)){name=name+" ["+c.id+"]";warn("inferred","duplicate boundary name disambiguated by source cell ID",c.id);}
       }
-      if(c.attrs.c4BoundaryName&&c.attrs.value!==escapeLabelText(c.attrs.c4BoundaryName))warn("loss","boundary display text disagrees with metadata",c.id);
+      if(c.attrs.c4BoundaryName&&!c.attrs.c4BoundaryMetadata&&c.attrs.value!==escapeLabelText(c.attrs.c4BoundaryName))warn("loss","boundary display text disagrees with metadata",c.id);
       if(!name||names.has(name)){warn("loss","unnamed or duplicate boundary",c.id);continue;}
       names.add(name);bounds.set(c.id,name);
+      if(referenceBoundary){
+        const meta:C4BoundaryMetadata={lane:name,sourceId:c.id,name:c.attrs.c4Name!};
+        for(const [attr,key] of Object.entries({c4Type:"type",c4Instances:"instances",c4Specifications:"specifications",c4Description:"description"} as const))
+          if(c.attrs[attr]!==undefined)Object.assign(meta,{[key]:c.attrs[attr]});
+        boundaryMetadata.push(meta);
+      }
+      if(c.attrs.c4BoundaryMetadata){
+        try{
+          const meta=parseRecord(c.attrs.c4BoundaryMetadata,["lane","sourceId","name","type","instances","specifications","description"]) as unknown as C4BoundaryMetadata;
+          if(meta.lane!==name||referenceBoundary)throw new Error("boundary metadata identity mismatch");
+          boundaryMetadata.push(meta);
+        }catch{warn("loss","invalid boundary metadata",c.id);}
+      }
+      if(c.attrs.c4EndpointDescriptor){
+        try{
+          const n=parseRecord(c.attrs.c4EndpointDescriptor,["id","kind","name","lane","lifecycle","evidence","summary","description","type","technology","instances","specifications"]) as unknown as C4Node;
+          if(!direct||n.kind!=="boundary-endpoint"||n.lane!==name||!n.id||!n.name)throw new Error("invalid endpoint descriptor");
+          endpointCells.set(c.id,n);
+        }catch{warn("loss","invalid direct boundary endpoint descriptor",c.id);}
+      }
     }
     const laneParents:{lane:string;parent:string}[]=[];
     for(const [id,lane] of bounds){
@@ -171,9 +200,21 @@ export function importC4Drawio(xml:string,referenceProfile=false){
       if(anonymous.has(c.id)){warn("loss","semantic node missing stable id",c.id);continue;}
       const explicit=c.attrs.c4Kind;
       const style=referenceProfile?referenceStyle(c.cell.attrs.style??""):styleMap(c.cell.attrs.style??"");
-      const nk=explicit?(kinds.includes(explicit as C4Node["kind"])?explicit as C4Node["kind"]:undefined):inferKind(style);
+      let nk=explicit?(kinds.includes(explicit as C4Node["kind"])?explicit as C4Node["kind"]:undefined):inferKind(style);
+      if(!nk&&!explicit&&referenceProfile){
+        if(style.get("shape")==="image"&&!c.attrs.c4Type&&!c.attrs.c4Technology&&!c.attrs.c4Description){
+          const tone=inferAnnotationTone(c.cell.attrs.style??"");
+          nk=tone==="warning"?"annotation-warning":tone==="info"?"annotation-info":"annotation";
+          if(tone)warn("inferred","annotation presentation inferred from dominant icon color",c.id);
+          warn("loss","original annotation artwork retained in inventory; native annotation substituted",c.id);
+        }else if(style.get("shape")?.startsWith("stencil(")&&style.get("fillColor")?.toLowerCase()==="#adb8c7"){
+          const type=c.attrs.c4Type?.trim().toLowerCase();
+          nk=type==="terminal"?"ext-terminal":type==="file storage"?"ext-file-storage":type==="web app"?"ext-web-app":undefined;
+          if(nk)warn("loss","custom stencil artwork retained in inventory; native equivalent substituted",c.id);
+        }
+      }
       if(!nk){warn("loss","unrecognized node kind; kept in inventory only",c.id);continue;}
-      if(!explicit)warn("inferred","node kind from catalog shape/color",c.id);
+      if(!explicit)warn("inferred","node kind from catalog shape/color or explicit reference type",c.id);
       if(c.id==="0"||c.id==="1"||/^lane_\d+$|^edge_\d+$/.test(c.id)){warn("loss","reserved C4 node ID",c.id);continue;}
       const n:C4Node={id:c.id,kind:nk,name:c.attrs.c4Name};
       for(const [attr,key] of Object.entries(textFields))if(c.attrs[attr])Object.assign(n,{[key]:c.attrs[attr]});
@@ -201,6 +242,10 @@ export function importC4Drawio(xml:string,referenceProfile=false){
       nodes.push(n);
     }
     const originalNodeIds=new Set(nodes.map(n=>n.id));
+    for(const [cell,n] of endpointCells){
+      if(nodes.some(x=>x.id===n.id)){warn("loss","duplicate direct boundary endpoint identity",cell);endpointCells.delete(cell);}
+      else nodes.push(n);
+    }
     const boundaryProxyIds=new Set<string>();
     // A named boundary may itself be a relationship endpoint. The editable
     // model needs a proxy vertex, explicitly labelled as such. Never route to
@@ -218,7 +263,7 @@ export function importC4Drawio(xml:string,referenceProfile=false){
           nodes.push({id,kind:"boundary-endpoint",name,lane:bounds.get(id)!,lifecycle:"unknown",
             summary:"Boundary endpoint proxy",description:"Projection of a connection to the boundary itself; not an additional deployed node."});
           boundaryProxyIds.add(id);
-          warn("inferred","boundary endpoint represented by an explicit projection proxy",id);
+          warn("inferred","boundary endpoint represented by a logical descriptor",id);
         }
       }
     }
@@ -226,7 +271,9 @@ export function importC4Drawio(xml:string,referenceProfile=false){
     for(const c of cells){
       if(c.cell.attrs.edge!=="1")continue;
       if(anonymous.has(c.id)){warn("loss","semantic edge missing stable id",c.id);continue;}
-      const {source,target}=c.cell.attrs;
+      const rawSource=c.cell.attrs.source,rawTarget=c.cell.attrs.target;
+      const source=rawSource?endpointCells.get(rawSource)?.id??rawSource:undefined;
+      const target=rawTarget?endpointCells.get(rawTarget)?.id??rawTarget:undefined;
       if(!source||!target||!nodeIds.has(source)||!nodeIds.has(target)){warn("loss","edge endpoint missing or unsupported",c.id);continue;}
       const c4=Object.keys(c.attrs).some(k=>k.startsWith("c4"));
       const plainReferenceEdge=referenceProfile&&!c4&&!c.attrs.value&&referenceStyle(c.cell.attrs.style??"").get("endArrow")==="classicThin";
@@ -256,12 +303,16 @@ export function importC4Drawio(xml:string,referenceProfile=false){
     if(!nodes.length)warn("loss","no recognized C4 nodes");
     sourceCoverage.push({page:pageNo,vertices:cells.filter(c=>c.cell.attrs.vertex==="1").length,edges:cells.filter(c=>c.cell.attrs.edge==="1").length,boundaryIds:[...bounds.keys()],nodeIds:[...originalNodeIds],edgeIds:projectedEdges,boundaryProxyIds:[...boundaryProxyIds]});
     const allGrouped=nodes.every(n=>n.lane!==undefined);
-    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(graph.attrs.c4ContrastText==="1"?{contrastText:true}:{}),...(graph.attrs.c4RasterScale==="native"?{rasterScale:"native" as const}:{}),...(graph.attrs.c4RelationshipLayers==="1"?{relationshipLayers:true}:{}),...(graph.attrs.c4BoundaryStyle==="footer"||referenceProfile&&referenceBoundaries.size?{boundaryStyle:"footer" as const}:{}),...(detail?{detail}:{}),nodes,edges,
+    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(graph.attrs.c4ContrastText==="1"?{contrastText:true}:{}),...(graph.attrs.c4RasterScale==="native"?{rasterScale:"native" as const}:{}),...(graph.attrs.c4RelationshipLayers==="1"?{relationshipLayers:true}:{}),...(graph.attrs.c4BoundaryStyle==="footer"||referenceProfile&&referenceBoundaries.size?{boundaryStyle:"footer" as const}:{}),...(direct?{directBoundaryEndpoints:true}:{}),...(boundaryMetadata.length?{boundaryMetadata}:{}),...(detail?{detail}:{}),nodes,edges,
       ...(allGrouped&&bounds.size?{lanes:[...bounds.values()]}:{}),...(laneParents.length?{laneParents}:{})};
     // Empty boundaries in mixed root/group models may not be representable in
     // the existing lane contract. Report that fact instead of claiming fidelity.
     const represented=new Set([...nodes.flatMap(n=>n.lane?[n.lane]:[]),...laneParents.flatMap(p=>[p.lane,p.parent])]);
     if(!allGrouped&&[...bounds.values()].some(n=>!represented.has(n)))warn("loss","empty boundary in mixed grouped/root model");
+    for(const [id,lane] of bounds){
+      const c=byId.get(id)!;
+      if(c.attrs.c4BoundaryMetadata&&c.attrs.value!==boundaryLabel(result,lane))warn("loss","boundary caption disagrees with metadata",id);
+    }
     try{validateModel(result);}catch(e){warn("loss","model validation: "+(e instanceof Error?e.message:String(e)));}
     return result;
   });

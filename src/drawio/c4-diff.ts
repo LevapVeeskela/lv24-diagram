@@ -29,11 +29,11 @@ function normalizeEdge(e:C4Edge):C4Edge{
   return {...e,...(e.access?{access:{...e.access,modes:[...new Set(e.access.modes)].sort()}}:{})};
 }
 function lanes(m:C4Model){
-  return [...new Set([...(m.lanes??[]),...m.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(m.laneParents??[]).flatMap(p=>[p.lane,p.parent])])];
+  return [...new Set([...(m.lanes??[]),...m.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(m.laneParents??[]).flatMap(p=>[p.lane,p.parent]),...(m.boundaryMetadata??[]).map(m=>m.lane)])];
 }
 function hierarchy(m:C4Model){
   const p=new Map((m.laneParents??[]).map(x=>[x.lane,x.parent]));
-  return keyed(lanes(m).map(name=>({name,parent:p.get(name)??null})),v=>v.name);
+  return keyed(lanes(m).map(name=>({name,parent:p.get(name)??null,...(m.boundaryMetadata?.find(x=>x.lane===name)?{metadata:m.boundaryMetadata.find(x=>x.lane===name)!}:{})})),v=>v.name);
 }
 /** Stable ID / relationship-ref comparison. No matching by labels, positions or similarity.
  * Changed entries retain both values in the report; overlay draws the target value. */
@@ -52,6 +52,9 @@ export function diffC4(before:C4Model,after:C4Model){
   const parents=after.laneParents??[];
   const overlay:C4Model={title:before.title+" → "+after.title+" (diff)",kind:after.kind,state:after.state??"unknown",
     detail:"compact",nodes:overlayNodes,edges:overlayEdges,
+    ...(after.directBoundaryEndpoints?{directBoundaryEndpoints:true}:{}),
+    ...(after.boundaryStyle?{boundaryStyle:after.boundaryStyle}:{}),
+    ...(before.boundaryMetadata||after.boundaryMetadata?{boundaryMetadata:allLanes.flatMap(l=>{const m=after.boundaryMetadata?.find(x=>x.lane===l)??before.boundaryMetadata?.find(x=>x.lane===l);return m?[m]:[];})}:{}),
     ...(overlayNodes.every(n=>n.lane!==undefined)&&allLanes.length?{lanes:allLanes}:{}),
     ...(parents.length?{laneParents:parents}:{} )};
   const count=(items:Change<object>[])=>Object.fromEntries(["added","removed","changed","unchanged"].map(s=>[s,items.filter(i=>i.status===s).length]));

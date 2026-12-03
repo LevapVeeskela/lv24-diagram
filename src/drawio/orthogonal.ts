@@ -1,6 +1,6 @@
 /** Deterministic, obstacle-aware orthogonal routing for diagram coordinates. */
 export interface Point { x: number; y: number }
-export interface Rect extends Point { w: number; h: number; ports?: readonly Point[] }
+export interface Rect extends Point { w: number; h: number; ports?: readonly Point[]; inward?: boolean }
 export interface RoutedEdge { points: Point[]; exit: Point; entry: Point; labelX: number }
 const PAD = 18;
 const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
@@ -37,7 +37,7 @@ function ports(r: Rect,dense=false) {
   ];
   return fractions.map(f => ({
     fraction:f, point:{x:r.x+r.w*f.x,y:r.y+r.h*f.y},
-    outer:{x:r.x+r.w*f.x+(f.x===0?-PAD:f.x===1?PAD:0),y:r.y+r.h*f.y+(f.y===0?-PAD:f.y===1?PAD:0)}
+    outer:{x:r.x+r.w*f.x+(f.x===0?-PAD:f.x===1?PAD:0)*(r.inward?-1:1),y:r.y+r.h*f.y+(f.y===0?-PAD:f.y===1?PAD:0)*(r.inward?-1:1)}
   }));
 }
 /** Routes use a rectangular visibility grid and A*; no segment may penetrate any node. */

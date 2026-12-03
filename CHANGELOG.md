@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. Format: Keep a Changelog, SemVer.
 
+## [Unreleased]
+
+- Reference-profile imports preserve boundary identity and deployment metadata, with direct native container connections.
+- Map known annotation and external-device artwork to safe native elements; retain source inventory and report graphical substitutions.
+- Audit rendered boundary terminals; preserve multiline XML metadata and verify multiline standalone SVG labels.
+
 ## [0.4.0] — 2026-12-03
 
 ### Added

@@ -56,6 +56,12 @@ export interface C4Node {
     | "external-reference-marker"
     | "neutral-reference-marker"
     | "boundary-endpoint"
+    | "annotation"
+    | "annotation-warning"
+    | "annotation-info"
+    | "ext-terminal"
+    | "ext-file-storage"
+    | "ext-web-app"
     | "deployment-node"
     | "info";
   name: string;
@@ -96,6 +102,16 @@ export interface C4Edge {
   numbers?: string;
 }
 
+/** Original boundary identity and deployment attributes, separate from lane key. */
+export interface C4BoundaryMetadata {
+  lane:string;
+  sourceId?:string;
+  name?:string;
+  type?:string;
+  instances?:string;
+  specifications?:string;
+  description?:string;
+}
 export interface C4Model {
   title: string;
   /** C2 = container/context view, DD = deployment view. */
@@ -110,6 +126,9 @@ export interface C4Model {
   relationshipLayers?: boolean;
   /** Corporate reference layout: dashed rounded boundaries with footer labels. */
   boundaryStyle?: "header" | "footer";
+  /** Render boundary-endpoint descriptors as connections to the actual lane cell. */
+  directBoundaryEndpoints?: boolean;
+  boundaryMetadata?: readonly C4BoundaryMetadata[];
   /** Native avoids shrinking raster output to the default viewport. */
   rasterScale?: "fit" | "native";
   /** Strict by default; review permits a visibly flagged estimated crowded label. */

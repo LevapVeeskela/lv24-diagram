@@ -226,4 +226,4 @@ Use `contrastText: true` and `rasterScale: "native"` for improved contrast and f
 
 ### Quality-aware partitioning and reference profiles
 
-`c4-refine` uses actual render results and a bounded crossing threshold to subdivide dense views. `relationshipLayers: true` enables native visibility layers. `boundaryStyle: "footer"` enables reference-inspired dashed boundaries. `c4-import --reference-profile --allow-partial` extracts a conservative structural projection with source-cell coverage; unsupported semantics remain in inventory, and no ACL is inferred. See [quality contract](docs/c4-quality.md).
+`c4-refine` uses actual render results and a bounded crossing threshold to subdivide dense views. `relationshipLayers: true` enables native visibility layers. `boundaryStyle: "footer"` enables reference-inspired dashed boundaries. `c4-import --reference-profile --allow-partial` extracts a conservative structural projection with source-cell coverage, native annotation and stencil equivalents, boundary metadata and direct boundary connections; unsupported semantics remain in inventory, and no ACL is inferred. See [quality contract](docs/c4-quality.md).

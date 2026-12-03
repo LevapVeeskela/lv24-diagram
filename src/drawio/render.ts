@@ -521,7 +521,7 @@ const SVG_LABELS = String.raw`(() => {
   if(!bounds.width||!bounds.height)throw new Error("standalone SVG has no dimensions");
   const labels=[];
   for(const n of svg.querySelectorAll("text,foreignObject")){
-    const value=n.textContent?.trim();if(!value)continue;
+    const value=(n.localName==="foreignObject"?(n.firstElementChild?.innerText??n.textContent):n.textContent)?.trim();if(!value)continue;
     let rects=[];
     if(n.localName==="foreignObject"){
       const walker=document.createTreeWalker(n,NodeFilter.SHOW_TEXT);

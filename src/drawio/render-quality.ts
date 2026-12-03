@@ -31,6 +31,7 @@ export interface RenderedGeometryAudit {
   sharedSegments: string[];
   boundaryContainment: string[];
   boundaryOverlap: string[];
+  boundaryEndpointErrors:string[];
   verified: boolean;
   metrics: LayoutMetrics;
   readability: ReadabilityAudit;
@@ -87,7 +88,7 @@ export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedG
   const minX=Math.min(0,...extents.map(p=>p.x)),minY=Math.min(0,...extents.map(p=>p.y));
   const bounds={x:minX,y:minY,w:Math.max(1,...extents.map(p=>p.x))-minX,h:Math.max(1,...extents.map(p=>p.y))-minY};
   const result:RenderedGeometryAudit={metrics:measureLayout(paths,boxes,bounds),readability:auditReadability(cells),canvasClipping:cells.filter(c=>c.clipped).map(c=>c.id),stage:"viewer-cell-states",nodes:nodes.length,edges:edges.length,edgeLabels:edges.filter(e=>e.text).length,
-    missingGeometry:[],edgeNode:[],edgeText:[],labelNode:[],labelLabel:[],nodeTextOverflow:[],nodeNode:[],sharedSegments:[],boundaryContainment:[],boundaryOverlap:[],verified:false};
+    missingGeometry:[],edgeNode:[],edgeText:[],labelNode:[],labelLabel:[],nodeTextOverflow:[],nodeNode:[],sharedSegments:[],boundaryContainment:[],boundaryOverlap:[],boundaryEndpointErrors:[],verified:false};
   for(const n of nodes) {
     if(!n.box||!n.text) {result.missingGeometry.push(n.id);continue;}
     if(n.text.x<n.box.x-EPS || n.text.y<n.box.y-EPS || n.text.x+n.text.w>n.box.x+n.box.w+EPS || n.text.y+n.text.h>n.box.y+n.box.h+EPS) result.nodeTextOverflow.push(n.id);
@@ -117,6 +118,15 @@ export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedG
   for(const e of edges) {
     if(!e.points||e.points.length<2) {result.missingGeometry.push(e.id);continue;}
     if(e.labelExpected&&!e.text) result.missingGeometry.push(e.id+":label");
+    // A direct boundary edge must terminate on its actual rendered perimeter.
+    // A boundary is not a solid node obstacle, but its title remains protected.
+    for(const [id,point] of [[e.source,e.points[0]],[e.target,e.points[e.points.length-1]]] as const){
+      const b=id?byId.get(id)?.box:undefined;
+      if(!b||!point)continue;
+      const inRange=point.x>=b.x-3&&point.x<=b.x+b.w+3&&point.y>=b.y-3&&point.y<=b.y+b.h+3;
+      const onSide=Math.min(Math.abs(point.x-b.x),Math.abs(point.x-b.x-b.w),Math.abs(point.y-b.y),Math.abs(point.y-b.y-b.h))<=3;
+      if(!inRange||!onSide)result.boundaryEndpointErrors.push(e.id+":"+id);
+    }
     for(const n of nodes) {
       if(n.box && pathHits(e.points,n.box))result.edgeNode.push(e.id+":"+n.id);
       // Even endpoint text must never be crossed by the rendered edge.
@@ -134,6 +144,6 @@ export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedG
     if(a.text&&b.text&&overlap(a.text,b.text))result.labelLabel.push(a.id+":"+b.id);
     if(a.points&&b.points&&a.points.slice(1).some((p,k)=>b.points!.slice(1).some((q,l)=>sharedLength(a.points![k]!,p,b.points![l]!,q)>8)))result.sharedSegments.push(a.id+":"+b.id);
   }
-  result.verified=nodes.length>0 && [result.missingGeometry,result.edgeNode,result.edgeText,result.labelNode,result.labelLabel,result.nodeTextOverflow,result.nodeNode,result.sharedSegments,result.boundaryContainment,result.boundaryOverlap,result.canvasClipping].every(a=>a.length===0);
+  result.verified=(nodes.length>0||boundaries.length>0) && [result.missingGeometry,result.edgeNode,result.edgeText,result.labelNode,result.labelLabel,result.nodeTextOverflow,result.nodeNode,result.sharedSegments,result.boundaryContainment,result.boundaryOverlap,result.boundaryEndpointErrors,result.canvasClipping].every(a=>a.length===0);
   return result;
 }
