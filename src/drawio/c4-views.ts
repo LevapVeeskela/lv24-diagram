@@ -8,7 +8,7 @@ const matches = (e:C4Edge,filter:ViewFilter) => {
   switch(filter){
     case "acl": return e.access!==undefined;
     case "flow": return e.interaction!==undefined || Boolean(e.numbers);
-    case "changes": return e.lifecycle!==undefined && e.lifecycle!=="existing";
+    case "changes": return e.lifecycle!==undefined && e.lifecycle!=="existing" && e.lifecycle!=="unknown";
     case "unknown": return !e.access || e.access.evidence==="unknown" || e.access.modes.includes("unknown");
   }
 };
@@ -20,7 +20,7 @@ export function filterC4(model:C4Model,filter:ViewFilter){
   const edgeIndices=model.edges.flatMap((e,i)=>matches(e,filter)?[i]:[]);
   const selected=new Set(edgeIndices);
   const ids=new Set(edgeIndices.flatMap(i=>[model.edges[i]!.from,model.edges[i]!.to]));
-  for(const n of model.nodes)if((filter==="changes"&&n.lifecycle&&n.lifecycle!=="existing")||(filter==="unknown"&&(!n.evidence||n.evidence==="unknown")))ids.add(n.id);
+  for(const n of model.nodes)if((filter==="changes"&&n.lifecycle&&n.lifecycle!=="existing"&&n.lifecycle!=="unknown")||(filter==="unknown"&&(!n.evidence||n.evidence==="unknown")))ids.add(n.id);
   const nodes=model.nodes.filter(n=>ids.has(n.id));
   const edges=edgeIndices.map(i=>model.edges[i]!);
   const parent=new Map((model.laneParents??[]).map(p=>[p.lane,p.parent]));

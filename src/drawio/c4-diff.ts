@@ -22,7 +22,7 @@ function compare<T extends object>(a:Map<string,T>,b:Map<string,T>):Change<T>[]{
 }
 function edgeIdentity(e:C4Edge){
   // Parallel relationships without distinct refs are intentionally ambiguous.
-  return e.ref?"ref:"+e.ref:"endpoints:"+JSON.stringify([e.from,e.to]);
+  return e.ref?"ref:"+e.ref:e.sourceId?"source:"+e.sourceId:"endpoints:"+JSON.stringify([e.from,e.to]);
 }
 const life=(status:Change<object>["status"]):Lifecycle=>status==="added"?"new":status==="removed"?"removed":status==="changed"?"changed":"existing";
 function normalizeEdge(e:C4Edge):C4Edge{

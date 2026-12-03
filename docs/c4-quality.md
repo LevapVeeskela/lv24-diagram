@@ -130,3 +130,27 @@ lv24-diagram c4-import --in architecture.drawio --out import-report.json
 ```
 
 The explicit human-run CLI only issues GET, supports bearer or basic auth with `--user`, rejects redirects and off-origin/wrong-page downloads, requires an exact unambiguous attachment name, limits responses to 8 MiB and attachment inventory to 1000, and does not overwrite existing output. Page storage HTML is saved as data, not executed. Downloaded Draw.io XML is inspected without rendering before saving. No credentials are passed in command flags or stored in output. Confluence SSO redirects/HTML are rejected; real server compatibility needs authorized testing. This reader is intentionally not exposed as an arbitrary credential-bearing MCP URL tool. Existing human-run upload command remains separate.
+
+## Render-driven refinement and native layers
+
+`c4-refine` is an explicit, potentially expensive local CLI operation. It partitions by structural budgets, then uses actual Chromium PNG geometry and a configurable crossing cap (default 8). It ranks shortlisted candidates against the cap and subdivides rejected pages. Each original relationship index survives exactly once; nodes may repeat. A finite check budget (default 40, maximum 200) limits page evaluations, not wall time. Chromium is required. Exit 0 means every final page met the strict gate and crossing cap; exit 1 means unresolved/unchecked pages remain; exit 2 indicates invalid input or operational error. The report includes the exact audited XML for fully accepted volumes in `verifiedVolumes`, candidate models, coverage, and rejection reasons. Regenerating models can choose different geometry. Refinement audits PNG, not SVG.
+
+```powershell
+lv24-diagram c4-refine --in model.json --out refinement.json --max-nodes 18 --max-edges 24 --max-crossings 8 --max-checks 40
+node scripts/benchmark-c4-refine.mjs
+node scripts/benchmark-c4-refine.mjs --all
+```
+
+`relationshipLayers: true` emits native Draw.io visibility layers for mutually exclusive relationship categories (ACL, FLOW, changes and their combinations). The original architecture and legend stay in the base layer. Every edge has exactly one owning layer, so a combination layer must be selected to show its edges. This is visualization, not enforcement of ACL. The viewer audit toggles each layer off and on, checking affected and unaffected edge states and that nodes remain visible. All layers start visible; PNG/SVG show all relationships. Hidden imported layer state is explicitly reported as a loss because regeneration resets visibility.
+
+## Reference-informed corporate profile
+
+Use `c4-import --reference-profile --allow-partial` (MCP `referenceProfile: true`) to opt into a conservative structural projection of non-native C4-PPR documents. It recognizes transparent dashed containers, circular reference markers by palette, external horizontal broker symbols, arbitrary root/layer IDs and unlabelled directed arrows with resolvable endpoints. Page-title suffix C2/DD is an inferred view hint, not verified AS-IS evidence. Duplicate boundary labels are disambiguated with source IDs. Source relationship cell identity is retained separately as `sourceId`; semantic diff prefers explicit ref, then sourceId, then unique directed endpoints. No ACL is inferred from colors, arrow direction, protocols or labels.
+
+A connection to a boundary itself may be projected to an explicit `boundary-endpoint` proxy within that boundary, retaining the original cell ID. This proxy is NOT a deployed node, service, or independently observed network port. Source inventory and `sourceCoverage` distinguish original vertices, boundaries, synthetic endpoint projections and resolved original edges. Boundary instance/type/specification metadata, custom stencils, annotation images, unsupported/dangling edges, original geometry and visibility are retained in the raw inventory rather than silently discarded or claimed to be regenerated. Unrecoverable lifecycle is explicitly unknown (neutral grey stroke, an extension to the original four-color lifecycle palette), never treated as a change. The corporate source remains authoritative.
+
+`boundaryStyle: "footer"` enables dashed rounded containers with bottom-left titles and protected routing space; the existing header style remains default. New marker types use cardinal ports, and horizontal broker connection constraints are inverse-rotated to match the viewer's actual orientation. This is reference-informed generation, not pixel-identical recreation. Test cases in the repository are synthetic; private diagrams and their metadata must not be committed.
+
+## Additional hardening
+
+C4 CLI checks canonical paths and existing filesystem identity to reject hardlink/junction/symlink aliasing of inputs and outputs. This preflight does not eliminate concurrent filesystem races. The temporary loopback renderer requires a random per-session request token and GET; Playwright adds it only for requests to the exact local origin. These measures supplement, not replace, host isolation. No live corporate credentials are needed for local reference files.

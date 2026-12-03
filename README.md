@@ -223,3 +223,7 @@ Partition search now minimizes page count and repeated endpoints relative to its
 ### Visual acceptance and read-only reference import
 
 Use `contrastText: true` and `rasterScale: "native"` for improved contrast and full-scale PNG subject to a bounded viewport. Quality reports include canvas clipping, font size, contrast and standalone SVG text checks. `c4-views` / `diagram_c4_views` provide aggregate topology and filtered views with source coverage. The explicit `confluence-read` CLI reads page storage or an exact attachment with `CONFLUENCE_TOKEN`; it never follows redirects or mutates Confluence. See [quality limits](docs/c4-quality.md) and [production roadmap](docs/production-roadmap.md).
+
+### Quality-aware partitioning and reference profiles
+
+`c4-refine` uses actual render results and a bounded crossing threshold to subdivide dense views. `relationshipLayers: true` enables native visibility layers. `boundaryStyle: "footer"` enables reference-inspired dashed boundaries. `c4-import --reference-profile --allow-partial` extracts a conservative structural projection with source-cell coverage; unsupported semantics remain in inventory, and no ACL is inferred. See [quality contract](docs/c4-quality.md).

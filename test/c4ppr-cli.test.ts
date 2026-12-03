@@ -333,3 +333,19 @@ test("CLI SVG export is standalone and split/visual-diff enforce their contracts
    assert.ok(existsSync(diff));
  });
 });
+
+test("CLI refuses hardlinked outputs that alias an input or another output",async()=>{
+ await withTempDir(async dir=>{
+  const {link}=await import("node:fs/promises");
+  const input=join(dir,"input.json"),alias=join(dir,"alias.json"),other=join(dir,"other.json"),second=join(dir,"second.json");
+  const original=JSON.stringify(MODEL);
+  await writeFile(input,original);await link(input,alias);
+  const r=await runCli(["c4","--in",input,"--out",alias]);
+  assert.equal(r.code,2,r.stderr);assert.equal(await readFile(input,"utf8"),original);
+  const s=await runCli(["c4-split","--in",input,"--out",alias]);
+  assert.equal(s.code,2,s.stderr);assert.equal(await readFile(input,"utf8"),original);
+  await writeFile(other,"sentinel");await link(other,second);
+  const t=await runCli(["c4","--in",input,"--out",other,"--matrix",second]);
+  assert.equal(t.code,2,t.stderr);assert.equal(await readFile(other,"utf8"),"sentinel");
+ });
+});

@@ -96,6 +96,7 @@ test("palette matches the corporate catalog", () => {
     new: "#7CB342",
     changed: "#FFA000",
     removed: "#F44336",
+    unknown: "#9CA3AF",
   });
   assert.equal(C4PPR_STYLES.elements.person.fill, "#083F75");
   assert.equal(C4PPR_STYLES.elements["ext-person"].fill, "#50565E");

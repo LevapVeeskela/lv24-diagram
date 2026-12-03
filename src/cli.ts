@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { filterC4, overviewC4, viewFilters, type ViewFilter } from "./drawio/c4-views.js";
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, dirname, resolve, extname } from "node:path";
 import { promisify } from "node:util";
@@ -16,6 +16,7 @@ import { c4Pages } from "./drawio/c4ppr.js";
 import { prepareC4Document } from "./drawio/c4-export.js";
 import { importC4Drawio } from "./drawio/c4-import.js";
 import { diffC4 } from "./drawio/c4-diff.js";
+import { refineC4 } from "./drawio/c4-refine.js";
 import { splitC4 } from "./drawio/c4-split.js";
 import { compareVisualPng } from "./drawio/visual-diff.js";
 import { relationshipMatrixCsv } from "./drawio/access-matrix.js";
@@ -251,9 +252,8 @@ async function commandC4(args: CliArgs): Promise<number> {
     const path=resolve(flag),ext=extname(path);
     for(let i=0;i<pages.length;i++)outputPaths.push(i===0?path:path.slice(0,path.length-ext.length)+`.page-${i+1}`+ext);
   }
-  const canonical=(p:string)=>process.platform==="win32"?p.toLowerCase():p;
-  if(new Set(outputPaths.map(canonical)).size!==outputPaths.length||outputPaths.some(p=>canonical(p)===canonical(inPath))){
-    console.error("C4 output paths must be distinct and must not overwrite the input model");return 2;
+  try{distinctPaths([inPath],outputPaths);}catch(error){
+    console.error("C4 output paths must be distinct and must not overwrite the input model: "+errorMessage(error));return 2;
   }
   if((pngFlag||svgFlag)&&!chromiumAvailable()){
     console.error("Chromium is not installed for Playwright; no output written");
@@ -305,9 +305,29 @@ async function commandC4(args: CliArgs): Promise<number> {
 
 /** Import/diff are local, read-only with respect to source files. */
 function distinctPaths(inputs:string[],outputs:string[]){
-  const key=(p:string)=>process.platform==="win32"?resolve(p).toLowerCase():resolve(p);
-  const out=outputs.map(key);
-  if(new Set(out).size!==out.length||inputs.map(key).some(p=>out.includes(p)))throw new Error("output paths must be distinct from inputs and each other");
+  const normalize=(p:string)=>process.platform==="win32"?p.toLowerCase():p;
+  // Canonicalize existing ancestors as well as existing files (junctions and
+  // symbolic links). Compare file identities to catch existing hardlinks.
+  const canonical=(p:string):string=>{
+    const path=resolve(p);
+    try{return realpathSync.native(path);}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;
+      const parent=dirname(path);
+      if(parent===path)throw error;
+      return join(canonical(parent),path.slice(parent.length).replace(/^[\\/]+/,""));
+    }
+  };
+  const identify=(p:string)=>{
+    let identity:string|undefined;
+    try{const st=statSync(p,{bigint:true});if(st.ino!==0n)identity=st.dev+":"+st.ino;}
+    catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+    return {path:normalize(canonical(p)),identity};
+  };
+  const sources=inputs.map(identify),targets=outputs.map(identify);
+  for(const [i,t] of targets.entries())for(const other of [...sources,...targets.slice(0,i)]){
+    if(t.path===other.path||(t.identity&&t.identity===other.identity))throw new Error("output paths must be distinct from inputs and each other");
+  }
 }
 async function writeJson(path:string,value:unknown){
   const target=resolve(path);await mkdir(dirname(target),{recursive:true});
@@ -315,10 +335,10 @@ async function writeJson(path:string,value:unknown){
 }
 async function commandC4Import(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out"),modelPath=flagString(args,"model");
-  if(!input||!out){console.error("usage: c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial]");return 2;}
+  if(!input||!out){console.error("usage: c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial] [--reference-profile]");return 2;}
   try{
     distinctPaths([input],[out,...(modelPath?[modelPath]:[])]);
-    const imported=importC4Drawio(await readFile(resolve(input),"utf8"));
+    const imported=importC4Drawio(await readFile(resolve(input),"utf8"),flagBoolean(args,"reference-profile"));
     await writeJson(out,imported);
     if(modelPath){
       if(!imported.complete&&!flagBoolean(args,"allow-partial")){
@@ -365,6 +385,19 @@ async function commandC4Split(args:CliArgs):Promise<number>{
     }
     console.log(JSON.stringify({report:resolve(out),pages:result.coverage.pages,volumes:result.coverage.volumes,nodes:result.coverage.nodes,edges:result.coverage.edges}));return 0;
   }catch(error){console.error("C4 split failed: "+errorMessage(error));return 2;}
+}
+async function commandC4Refine(args:CliArgs):Promise<number>{
+  const input=flagString(args,"in"),out=flagString(args,"out");
+  if(!input||!out){console.error("usage: c4-refine --in model.json --out report.json [--page N] [--max-nodes N] [--max-edges N] [--max-crossings N] [--max-checks N]");return 2;}
+  try{
+    distinctPaths([input],[out]);
+    const result=await refineC4(await selectC4Page(input,flagString(args,"page")),{
+      maxNodes:Number(flagString(args,"max-nodes")??18),maxEdges:Number(flagString(args,"max-edges")??24),
+      maxCrossings:Number(flagString(args,"max-crossings")??8),maxChecks:Number(flagString(args,"max-checks")??40)});
+    await writeJson(out,result);
+    console.log(JSON.stringify({report:resolve(out),complete:result.complete,checks:result.checks,subdivisions:result.subdivisions,coverage:result.coverage}));
+    return result.complete?0:1;
+  }catch(error){console.error("C4 refinement failed: "+errorMessage(error));return 2;}
 }
 async function commandC4Views(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out"),mode=flagString(args,"mode"),model=flagString(args,"model");
@@ -612,9 +645,10 @@ function usage(): string {
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
     "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
-    "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial]",
+    "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial] [--reference-profile]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
+    "  lv24-diagram c4-refine --in model.json --out report.json [--max-crossings N] [--max-checks N]",
     "  lv24-diagram c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--model view.json]",
     "  lv24-diagram visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>]",
     "  lv24-diagram confluence-read --page ID --base-url HTTPS_URL --out FILE [--attachment EXACT_NAME] [--user LOGIN]",
@@ -649,6 +683,8 @@ async function main(): Promise<number> {
       return commandC4Diff(args);
     case "c4-split":
       return commandC4Split(args);
+    case "c4-refine":
+      return commandC4Refine(args);
     case "c4-views":
       return commandC4Views(args);
     case "visual-diff":

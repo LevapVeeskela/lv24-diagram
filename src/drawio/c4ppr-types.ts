@@ -25,7 +25,7 @@ export type C4PprKind =
   | "ext-module";
 
 /** Lifecycle encoded as the line/border colour: existing #06315C, new #7CB342, changed #FFA000, removed #F44336. */
-export type Lifecycle = "existing" | "new" | "changed" | "removed";
+export type Lifecycle = "existing" | "new" | "changed" | "removed" | "unknown";
 
 /** Evidence is independent of lifecycle and permission. */
 export type Evidence = "observed" | "proposed" | "unknown";
@@ -51,6 +51,11 @@ export interface C4Node {
     | "ext-module"
     | "db"
     | "broker"
+    | "ext-broker"
+    | "reference-marker"
+    | "external-reference-marker"
+    | "neutral-reference-marker"
+    | "boundary-endpoint"
     | "deployment-node"
     | "info";
   name: string;
@@ -80,6 +85,8 @@ export interface C4Edge {
   interaction?: "sync" | "async" | "conditional";
   /** Stable human-readable relationship reference, shared between views. */
   ref?: string;
+  /** Original relationship cell ID from a reference projection; not a displayed ref. */
+  sourceId?: string;
   from: string;
   to: string;
   name?: string;
@@ -99,6 +106,10 @@ export interface C4Model {
   nodeSizing?: "catalog" | "adaptive";
   /** Preserve notation fills; select dark/light text for better contrast. */
   contrastText?: boolean;
+  /** Native Draw.io visibility layers for mutually exclusive relationship categories. */
+  relationshipLayers?: boolean;
+  /** Corporate reference layout: dashed rounded boundaries with footer labels. */
+  boundaryStyle?: "header" | "footer";
   /** Native avoids shrinking raster output to the default viewport. */
   rasterScale?: "fit" | "native";
   /** Strict by default; review permits a visibly flagged estimated crowded label. */

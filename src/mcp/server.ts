@@ -46,6 +46,11 @@ const C4_NODE_KINDS = [
   "ext-module",
   "db",
   "broker",
+  "ext-broker",
+  "reference-marker",
+  "external-reference-marker",
+  "neutral-reference-marker",
+  "boundary-endpoint",
   "deployment-node",
   "info",
 ] as const;
@@ -63,12 +68,13 @@ const c4NodeSchema: z.ZodType<C4Node> = z.object({
   lane: z.string().optional().describe("Owning subsystem/boundary name"),
   num: z.string().optional().describe("Element number badge (PRD.C.x.y style)"),
   pageLink: z.number().int().min(1).max(12).optional(),
-  lifecycle: z.enum(["existing", "new", "changed", "removed"]).optional(),
+  lifecycle: z.enum(["existing", "new", "changed", "removed", "unknown"]).optional(),
   evidence: z.enum(["observed", "proposed", "unknown"]).optional(),
 });
 
 const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
   ref: z.string().min(1).optional(),
+  sourceId: z.string().min(1).optional(),
   from: z.string().min(1),
   to: z.string().min(1),
   name: z.string().optional(),
@@ -76,7 +82,7 @@ const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
   format: z.string().optional(),
   route: z.string().optional(),
   numbers: z.string().optional(),
-  lifecycle: z.enum(["existing", "new", "changed", "removed"]).optional(),
+  lifecycle: z.enum(["existing", "new", "changed", "removed", "unknown"]).optional(),
   interaction: z.enum(["sync", "async", "conditional"]).optional(),
   access: z.object({
     modes: z.array(z.enum(["R", "W", "proposal", "ask", "deny", "EXEC", "unknown"])).min(1),
@@ -92,6 +98,8 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   detail: z.enum(["compact", "full"]).optional(),
   nodeSizing: z.enum(["catalog", "adaptive"]).optional(),
   contrastText: z.boolean().optional(),
+  relationshipLayers: z.boolean().optional(),
+  boundaryStyle: z.enum(["header","footer"]).optional(),
   rasterScale: z.enum(["fit","native"]).optional(),
   quality: z.enum(["strict", "review"]).optional(),
   layout: z.enum(["columns", "adaptive", "optimized"]).optional(),
@@ -386,10 +394,10 @@ export function buildServer(runtime: Runtime): McpServer {
   server.registerTool("diagram_c4_import",{
     title:"Inspect existing Draw.io XML",
     description:"Read-only semantic extraction of C4-PPR Draw.io XML, including compressed pages. Returns warnings; incomplete candidates must be reviewed. No external requests or file writes.",
-    inputSchema:{xml:z.string().max(8*1024*1024),includeInventory:z.boolean().optional()}
-  },async({xml,includeInventory})=>{
+    inputSchema:{xml:z.string().max(8*1024*1024),includeInventory:z.boolean().optional(),referenceProfile:z.boolean().optional()}
+  },async({xml,includeInventory,referenceProfile})=>{
     try{
-      const {inventory,...result}=importC4Drawio(xml);
+      const {inventory,...result}=importC4Drawio(xml,Boolean(referenceProfile));
       return ok({...result,...(includeInventory?{inventory}:{})});
     }catch(error){return fail(error);}
   });

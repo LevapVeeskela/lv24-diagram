@@ -206,3 +206,8 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add disjoint routing candidates, crossing accounting, hybrid fallback and sampled dense render benchmark.
 - Harden offline viewer CSP, XML and viewport limits; add explicit GET-only Confluence reader with bounded downloads and no redirects.
 - Add installed-package smoke test to CI.
+
+- Add actual-render-driven partition refinement with a crossing cap and exact original relationship coverage.
+- Add native relationship visibility layers, audited toggles and stable source-cell identities.
+- Add opt-in reference projection, footer boundaries, reference markers and explicit boundary endpoint proxies; preserve unknown lifecycle.
+- Correct horizontal broker connection coordinates; reject aliased output paths and require loopback render session authentication.

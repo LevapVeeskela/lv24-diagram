@@ -23,7 +23,7 @@ interface PreparedPage {
 
 /** Stage all pages before the caller writes final files. The same chosen XML is
  * exported and rendered; a failed candidate cannot overwrite existing artifacts. */
-export async function prepareC4Document(model:C4Model|C4Document, withPng:boolean,withSvg=false) {
+export async function prepareC4Document(model:C4Model|C4Document, withPng:boolean,withSvg=false,policy:{maxCrossings?:number}={}) {
   validateDocumentLinks(model);
   const withRender=withPng||withSvg;
   const pages:PreparedPage[]=[];
@@ -56,6 +56,9 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
       // Render at most three shortlisted candidates. Prefer audited candidates,
       // then rank using their actual normalized viewer geometry.
       const unique=search.candidates.filter((c,i,a)=>a.findIndex(p=>p.xml===c.xml)===i);
+      const cap=policy.maxCrossings;
+      if(cap!==undefined)unique.sort((a,b)=>a.reviewLabels-b.reviewLabels||Number(a.metrics.sharedLength>8)-Number(b.metrics.sharedLength>8)||
+        Number(a.metrics.crossings>cap)-Number(b.metrics.crossings>cap)||Math.max(0,a.metrics.crossings-cap)-Math.max(0,b.metrics.crossings-cap)||a.metrics.score-b.metrics.score);
       const shortlist=unique.slice(0,3);
       if(base&&!shortlist.some(c=>c.xml===base.xml))shortlist[shortlist.length-1]=base;
       for(const candidate of extra)if(!shortlist.some(c=>c.xml===candidate.xml))shortlist.push(candidate);
@@ -69,6 +72,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           const svgPath=path+".svg";
           const rendered=await renderDrawioPng(candidate.xml,path,{
             ...(withSvg?{svgOut:svgPath}:{}),
+            ...(page.relationshipLayers?{verifyLayers:true}:{}),
             ...(page.rasterScale==="native"?{viewportWidth:Math.max(2200,candidate.canvas.width+60),viewportHeight:Math.max(1400,candidate.canvas.height+60),minScale:0.99}:{}),
             expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review",nodeNames:page.nodes.map(n=>n.name)}
           });
@@ -77,7 +81,11 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           const ext=external.find(e=>e.variant===candidate.variant);if(ext)ext.status=rendered.geometry?.verified?"rendered-clear":"review-required";
           if(candidate.xml===base?.xml)baselineActualScore=rendered.geometry?.metrics.score;
           const next:PreparedPage={...common,candidate,png,...(svg?{svg}:{}),render:rendered,rendered:0,renderRejected:0};
-          const rank=(p:PreparedPage)=>[p.render?.geometry?.verified?0:1,p.candidate.reviewLabels,p.render?.geometry?.metrics.score??p.candidate.metrics.score];
+          const rank=(p:PreparedPage)=>{
+            const metrics=p.render?.geometry?.metrics??p.candidate.metrics;
+            return [p.render?.geometry?.verified?0:1,p.candidate.reviewLabels,
+              ...(cap!==undefined?[Number(metrics.crossings>cap),Math.max(0,metrics.crossings-cap)]:[]),metrics.score];
+          };
           if(!winner || rank(next).some((v,k)=>v<rank(winner!)[k]! && rank(next).slice(0,k).every((a,l)=>a===rank(winner!)[l])))winner=next;
         }catch(error){rejected++;lastError=error;const ext=external.find(e=>e.variant===candidate.variant);if(ext){ext.status="render-rejected";ext.reason=error instanceof Error?error.message:String(error);}}
       }
@@ -91,6 +99,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
       renderedGeometryVerified:verified,
       layouts:pages.map(p=>({title:p.title,variant:p.candidate.variant,attempted:p.attempted,rejected:p.rejected,
         rendered:p.rendered,renderRejected:p.renderRejected,external:p.external,baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
+      layerAudits:pages.flatMap(p=>p.render?.layerAudit?[{title:p.title,...p.render.layerAudit}]:[]),
       svgAudits:pages.flatMap(p=>p.render?.svgValidation?[{title:p.title,...p.render.svgValidation}]:[]),
       renderedAudits:pages.flatMap(p=>p.render?.geometry?[{title:p.title,...p.render.geometry}]:[])};
     return {xml,pages,quality};

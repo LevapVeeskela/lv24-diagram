@@ -51,6 +51,7 @@ export interface DrawioRenderOptions {
   /** Inspect actual viewer cell states after layout. */
   verifyGeometry?: boolean;
   minScale?: number;
+  verifyLayers?: boolean;
   /** Optional standalone SVG from the same viewer state. */
   svgOut?: string;
   /** Strict C4 exports reject missing or colliding rendered geometry before screenshot. */
@@ -62,6 +63,7 @@ export interface DrawioRenderedPng {
   height: number;
   geometry?: RenderedGeometryAudit;
   viewerScale?: number;
+  layerAudit?: {layers:number;edges:number;togglesVerified:boolean};
   svgValidation?: {width:number;height:number;visibleLabels:number;outside:string[];missingNames:string[]};
 }
 
@@ -118,6 +120,7 @@ function resolveAssetsDir(): string {
  */
 interface AssetServer {
   baseUrl: string;
+  token:string;
   close(): Promise<void>;
 }
 
@@ -132,7 +135,12 @@ async function startAssetServer(html: string): Promise<AssetServer> {
   }
   const shapesRoot = join(dir, "shapes");
 
+  const token=randomBytes(32).toString("hex");
   const server = createServer((request, response) => {
+    if(request.method!=="GET"||request.headers["x-lv24-render-token"]!==token){
+      response.writeHead(403,{"cache-control":"no-store"});response.end();return;
+    }
+    response.setHeader("cache-control","no-store");
     process.env.GOSHRAW && console.error(`[render] GET ${request.url}`);
     void serveAsset(request, response, { html, viewer, stencils, shapesRoot }).catch(() => {
       if (!response.headersSent) response.writeHead(404);
@@ -150,7 +158,7 @@ async function startAssetServer(html: string): Promise<AssetServer> {
   }
 
   return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
+    baseUrl: `http://127.0.0.1:${address.port}`,token,
     close: () =>
       new Promise((resolveClose, rejectClose) => {
         server.closeAllConnections();
@@ -253,12 +261,12 @@ function escapeHtmlAttribute(value: string): string {
 }
 
 /** Aborts every request that is not aimed at the local asset server. */
-function guardRoute(baseUrl: string): (route: Route) => void {
+function guardRoute(baseUrl: string,token:string): (route: Route) => void {
   return (route) => {
     try {
       const url = new URL(route.request().url());
-      if (url.origin === baseUrl) {
-        void route.continue();
+      if (url.origin === baseUrl && route.request().method()==="GET") {
+        void route.continue({headers:{...route.request().headers(),"x-lv24-render-token":token}});
         return;
       }
     } catch {
@@ -317,13 +325,14 @@ export async function renderDrawioPng(
   let geometry: RenderedGeometryAudit | undefined;
   let svgValidation:DrawioRenderedPng["svgValidation"];
   let viewerScale:number|undefined;
+  let layerAudit:DrawioRenderedPng["layerAudit"];
   try {
     browser = await launchChromium();
     const context = await browser.newContext({
       viewport: { width, height },
       serviceWorkers: "block",
     });
-    await context.route("**/*", guardRoute(server.baseUrl));
+    await context.route("**/*", guardRoute(server.baseUrl,server.token));
     const page = await context.newPage();
     page.setDefaultTimeout(RENDER_TIMEOUT_MS);
 
@@ -342,6 +351,10 @@ export async function renderDrawioPng(
       await page.waitForTimeout(STENCIL_SETTLE_MS);
       viewerScale=await page.evaluate<number|undefined>("(() => (window.__lv24Viewers||[]).find(v=>v.graph)?.graph.getView().scale)()");
       if(options.minScale!==undefined&&(!viewerScale||viewerScale<options.minScale))throw new DrawioRenderError("viewer scale below requested native raster minimum: "+viewerScale);
+      if(options.verifyLayers){
+        layerAudit=await page.evaluate<NonNullable<DrawioRenderedPng["layerAudit"]>>(LAYER_AUDIT);
+        if(!layerAudit.togglesVerified||layerAudit.edges!==options.expectedGeometry?.edges)throw new DrawioRenderError("relationship layer toggle audit failed");
+      }
       if (options.verifyGeometry || options.expectedGeometry) {
         const cells = await page.evaluate<RenderedCell[]>(RENDERED_CELLS);
         geometry = auditRenderedGeometry(cells);
@@ -380,7 +393,7 @@ export async function renderDrawioPng(
     if (!size) {
       throw new DrawioRenderError(`render did not produce a valid PNG at ${out}`);
     }
-    return {...size,...(viewerScale!==undefined?{viewerScale}:{}),...(geometry?{geometry}:{}),...(svgValidation?{svgValidation}:{})};
+    return {...size,...(layerAudit?{layerAudit}:{}),...(viewerScale!==undefined?{viewerScale}:{}),...(geometry?{geometry}:{}),...(svgValidation?{svgValidation}:{})};
   } finally {
     await browser?.close().catch(() => {});
     await server.close().catch(() => {});
@@ -526,4 +539,25 @@ const SVG_LABELS = String.raw`(() => {
     if(label.rects.some(b=>b.left<bounds.left-3||b.top<bounds.top-3||b.right>bounds.right+3||b.bottom>bounds.bottom+3))outside.push("label:"+i);
   }
   return {width:bounds.width,height:bounds.height,visibleLabels:labels.length,outside,missingNames:[],visibleText:labels.map(l=>l.value).join(" ")};
+})()`;
+
+const LAYER_AUDIT = String.raw`(() => {
+  const graph=(window.__lv24Viewers||[]).find(v=>v.graph)?.graph;
+  if(!graph)throw new Error("viewer graph unavailable");
+  const model=graph.getModel(),view=graph.getView(),cells=Object.values(model.cells);
+  const layers=cells.filter(c=>/^relation_layer_[0-7]$/.test(c.id));
+  const edges=cells.filter(c=>model.isEdge(c));
+  const nodes=cells.filter(c=>model.isVertex(c)&&c.value?.nodeType===1&&c.value.hasAttribute("c4Name"));
+  const shown=c=>Boolean(view.getState(c));
+  let ok=edges.every(e=>layers.includes(e.parent)&&shown(e))&&nodes.every(shown);
+  for(const layer of layers){
+    try{
+      model.setVisible(layer,false);graph.refresh();
+      ok=ok&&edges.every(e=>shown(e)===(e.parent!==layer))&&nodes.every(shown);
+    }finally{
+      model.setVisible(layer,true);graph.refresh();
+    }
+    ok=ok&&edges.every(shown)&&nodes.every(shown);
+  }
+  return {layers:layers.length,edges:edges.length,togglesVerified:ok};
 })()`;
