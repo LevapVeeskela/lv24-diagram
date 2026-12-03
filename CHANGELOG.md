@@ -229,3 +229,5 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add rendered own-route label association metrics and experimental soft spatial routing tracks with length-weighted near-parallel congestion cost.
 
 - Add optional joint route/label reservation candidates (corporate budgets 13–14) and association-aware CSP fallback for geometrically clear but ambiguous labels.
+
+- Add bounded atomic joint route/label rip-up candidates for corporate layout budgets 15–16.
