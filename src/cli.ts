@@ -8,9 +8,11 @@ import { promisify } from "node:util";
 import { buildArchDiagram, summarizeScan, type ArchView } from "./arch/diagram.js";
 import { scanArchitecture } from "./arch/scan.js";
 import { CONFIG_TEMPLATE, loadConfig, resolveDocsDir, type DiagramConfig } from "./config.js";
+import { ConfluenceUploadError, uploadConfluenceAttachment } from "./confluence/upload.js";
 import { DrawioClient } from "./drawio/client.js";
 import { renderC4Drawio } from "./drawio/c4ppr.js";
 import type { C4Model } from "./drawio/c4ppr-types.js";
+import { chromiumAvailable, renderDrawioPng } from "./drawio/render.js";
 import { saveDiagram } from "./docs/repository.js";
 import { BrainClient } from "./brain/client.js";
 import { errorMessage, log } from "./log.js";
@@ -201,7 +203,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   const input = flagString(args, "in") ?? args.positionals[0];
   const out = flagString(args, "out");
   if (!input || !out) {
-    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--title <title>]");
+    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--title <title>]");
     return 2;
   }
   const inPath = resolve(input);
@@ -232,9 +234,68 @@ async function commandC4(args: CliArgs): Promise<number> {
   const model: C4Model = title ? { ...parsedModel.data, title } : parsedModel.data;
   const outPath = resolve(out);
   await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, renderC4Drawio(model), "utf8");
-  console.log(JSON.stringify({ path: outPath, title: model.title, nodes: model.nodes.length, edges: model.edges.length }, null, 2));
+  const xml = renderC4Drawio(model);
+  await writeFile(outPath, xml, "utf8");
+  const report: Record<string, unknown> = { path: outPath, title: model.title, nodes: model.nodes.length, edges: model.edges.length };
+  const pngFlag = flagString(args, "png");
+  if (pngFlag) {
+    const pngPath = resolve(pngFlag);
+    if (!chromiumAvailable()) {
+      console.error(`Chromium is not installed for Playwright (run \`lv24-diagram doctor\`); the .drawio file was saved to ${outPath}`);
+      return 3;
+    }
+    try {
+      await mkdir(dirname(pngPath), { recursive: true });
+      const rendered = await renderDrawioPng(xml, pngPath);
+      report.png = pngPath;
+      report.width = rendered.width;
+      report.height = rendered.height;
+    } catch (error) {
+      console.error(`PNG render failed: ${errorMessage(error)}; the .drawio file was saved to ${outPath}`);
+      return 3;
+    }
+  }
+  console.log(JSON.stringify(report, null, 2));
   return 0;
+}
+
+// Human-run helper for external writes: agents never publish to Confluence
+// (spec docs/plans/2026-12-03-c4-ppr-spec.md §B3).
+async function commandConfluenceUpload(args: CliArgs): Promise<number> {
+  const page = flagString(args, "page");
+  const baseUrl = flagString(args, "base-url");
+  const file = flagString(args, "file") ?? args.positionals[0];
+  const user = flagString(args, "user");
+  const username = user && user.length > 0 ? user : undefined;
+  if (!page || !baseUrl || !file) {
+    console.error("usage: lv24-diagram confluence-upload --page <id> --base-url <url> --file <path> [--user <login>]");
+    return 2;
+  }
+  const token = process.env.CONFLUENCE_TOKEN;
+  if (!token || token.trim().length === 0) {
+    console.error("CONFLUENCE_TOKEN is empty or unset; export a Confluence API token first");
+    return 2;
+  }
+  try {
+    const result = await uploadConfluenceAttachment({
+      baseUrl,
+      pageId: page,
+      token,
+      authType: username ? "basic" : "bearer",
+      ...(username ? { username } : {}),
+      filePath: resolve(file),
+    });
+    console.log(JSON.stringify({ id: result.id, name: result.name }, null, 2));
+    return 0;
+  } catch (error) {
+    if (error instanceof ConfluenceUploadError) {
+      console.error(`confluence-upload failed: HTTP ${error.status} for ${error.endpoint}`);
+      if (error.body.length > 0) console.error(error.body);
+    } else {
+      console.error(`confluence-upload failed: ${errorMessage(error)}`);
+    }
+    return 2;
+  }
 }
 
 async function commandScan(args: CliArgs): Promise<number> {
@@ -385,8 +446,10 @@ function usage(): string {
     "  lv24-diagram doctor [--strict]       check node, chromium, draw.io, database, brain",
     "  lv24-diagram render <file.mmd>       lint and render to SVG/PNG",
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
-    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--title <title>]",
+    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
+    "  lv24-diagram confluence-upload --page <id> --base-url <url> --file <path> [--user <login>]",
+    "                                       attach a file to a Confluence page (external write; human-run)",
     "  lv24-diagram brain                   print the curated project context",
     "  lv24-diagram drawio [status|start]   check or start the shared draw.io HTTP server",
     "  lv24-diagram init [--force]          write diagram.config.json",
@@ -410,6 +473,8 @@ async function main(): Promise<number> {
       return commandScan(args);
     case "c4":
       return commandC4(args);
+    case "confluence-upload":
+      return commandConfluenceUpload(args);
     case "brain":
       return commandBrain(args);
     case "drawio":

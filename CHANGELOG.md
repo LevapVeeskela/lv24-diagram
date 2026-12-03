@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented here. Format: Keep a Changelog, SemVer.
 
+## [0.4.0] — 2026-12-03
+
+### Added
+
+- **Headless `.drawio` → PNG render** (`src/drawio/render.ts`): Playwright +
+  the vendored draw.io viewer (`assets/drawio/viewer.min.js`,
+  `stencils-bpmn.xml`, `shapes/mxC4.js`/`mxBasic.js`/`bpmn/mxBpmnShape2.js`,
+  Apache-2.0 from diagrams.net). All external requests are intercepted and
+  served/blocked locally, so rendering is offline and deterministic. Falls back
+  to `--single-process` Chromium launch when the default fails.
+- **CLI `c4 --png <file.png>`** — exports the PNG right after the `.drawio`
+  (Chromium missing → clear error, exit 3, the `.drawio` is kept).
+- **MCP `diagram_c4_drawio` `render: boolean`** — additionally writes
+  `NN-slug.drawio.png` next to the source and flips the manifest/README flag.
+- **`.drawio` in the diagram repository pipeline** —
+  `saveDrawioDiagram()` records the file in `.diagrams.json` (`format:
+  "drawio"`) and the README index through the same NN/slug pipeline as
+  Mermaid; the brain digest counts drawio entries.
+- **CLI `confluence-upload`** — pushes a file as a Confluence page attachment
+  (`CONFLUENCE_TOKEN` env; bearer or basic via `--user`); an existing
+  attachment (same filename) is updated via `POST .../attachment/{id}/data`.
+  External write: a human-run utility, deliberately not exposed via MCP.
+
+### Fixed
+
+- The architecture-diagrams digest no longer claims "the .mmd files are the
+  source of truth" — `.drawio` (C4-PPR) sources are recorded too.
+- README index links `NN-slug.drawio.png` for drawio entries with a rendered
+  PNG.
+
 ## [0.3.0] — 2026-12-03
 
 ### Added

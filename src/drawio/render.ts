@@ -1,0 +1,377 @@
+/**
+ * Headless .drawio → PNG renderer (docs/plans/2026-12-03-c4-ppr-spec.md §B2).
+ *
+ * The vendored draw.io viewer (assets/drawio/viewer.min.js) renders
+ * `<div class="mxgraph">` elements; the diagram XML travels in the
+ * `data-mxgraph` attribute, escaped exactly like the .html export of draw.io.
+ * The page is served from a throwaway loopback HTTP server so the viewer's
+ * relative resource paths resolve, and every request is intercepted:
+ *
+ * - `/viewer.min.js`          → assets/drawio/viewer.min.js
+ * - `/stencils/bpmn.xml`      → assets/drawio/stencils-bpmn.xml
+ * - `/shapes/<file>`          → assets/drawio/shapes/<file> (when vendored)
+ * - anything else             → 404, and non-local requests are aborted outright
+ *
+ * The viewer resolves shape families lazily at render time:
+ * `mxgraph.c4.*` is the JS file `SHAPES_PATH + "/mxC4.js"` and
+ * `mxgraph.bpmn.*` needs `SHAPES_PATH + "/mxBasic.js"` + `STENCIL_PATH +
+ * "/bpmn.xml"` + `SHAPES_PATH + "/bpmn/mxBpmnShape2.js"`. Vendored shape
+ * files render faithfully; a missing file degrades that family to
+ * palette-coloured rectangles while the rest of the diagram still renders.
+ * Everything stays offline and deterministic: no request ever leaves 127.0.0.1.
+ */
+
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { chromium, type Browser, type Page, type Route } from "playwright";
+
+export class DrawioRenderError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(cause === undefined ? message : `${message}: ${reasonText(cause)}`);
+    this.name = "DrawioRenderError";
+  }
+}
+
+function reasonText(reason: unknown): string {
+  if (reason instanceof Error) return reason.message;
+  return String(reason);
+}
+
+export interface DrawioRenderOptions {
+  /** Viewport width in CSS pixels (default 1280). */
+  viewportWidth?: number;
+  /** Viewport height in CSS pixels (default 900). */
+  viewportHeight?: number;
+}
+
+export interface DrawioRenderedPng {
+  width: number;
+  height: number;
+}
+
+const VIEWER_ROUTE = "/viewer.min.js";
+const STENCILS_ROUTE = "/stencils/";
+const SHAPES_ROUTE = "/shapes/";
+/** Stencil sets vendored under assets/drawio/ (route → file name). */
+const STENCIL_FILES: Readonly<Record<string, string>> = {
+  "bpmn.xml": "stencils-bpmn.xml",
+};
+
+const DEFAULT_VIEWPORT = { width: 1280, height: 900 } as const;
+/** Local resources resolve in milliseconds; this only caps a wedged viewer. */
+const RENDER_TIMEOUT_MS = 20_000;
+/** Grace period after the diagram SVG appears, so late stencil redraws land. */
+const STENCIL_SETTLE_MS = 400;
+
+const PNG_SIGNATURE = "89504e470d0a1a0a";
+
+/** Reads the pixel size from the PNG IHDR chunk (bytes 16..23). */
+function pngSize(buffer: Buffer): { width: number; height: number } | undefined {
+  if (buffer.length < 24) return undefined;
+  if (buffer.subarray(0, 8).toString("hex") !== PNG_SIGNATURE) return undefined;
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
+/** Checks that Playwright has a Chromium binary without launching it. */
+export function chromiumAvailable(): boolean {
+  try {
+    return existsSync(chromium.executablePath());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves assets/drawio/ from the compiled layout (dist/src/drawio/render.js
+ * → project root) or, when run from source, the src tree.
+ */
+function resolveAssetsDir(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const relative of ["../../../assets/drawio", "../../assets/drawio"]) {
+    const candidate = resolve(here, relative);
+    if (existsSync(join(candidate, "viewer.min.js"))) return candidate;
+  }
+  throw new DrawioRenderError("assets/drawio/ with viewer.min.js was not found next to the installation");
+}
+
+/**
+ * Serves the generated embed page plus the vendored viewer assets on a random
+ * loopback port. Unknown routes answer 404 so the viewer degrades gracefully
+ * instead of hanging on blocked requests.
+ */
+interface AssetServer {
+  baseUrl: string;
+  close(): Promise<void>;
+}
+
+async function startAssetServer(html: string): Promise<AssetServer> {
+  const dir = resolveAssetsDir();
+  const viewer = await readFile(join(dir, "viewer.min.js")).catch(() => undefined);
+  if (!viewer) throw new DrawioRenderError("assets/drawio/viewer.min.js is missing");
+  const stencils = new Map<string, Buffer>();
+  for (const [route, file] of Object.entries(STENCIL_FILES)) {
+    const body = await readFile(join(dir, file)).catch(() => undefined);
+    if (body) stencils.set(route, body);
+  }
+  const shapesRoot = join(dir, "shapes");
+
+  const server = createServer((request, response) => {
+    void serveAsset(request, response, { html, viewer, stencils, shapesRoot }).catch(() => {
+      if (!response.headersSent) response.writeHead(404);
+      response.end();
+    });
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new DrawioRenderError("asset server did not report a port");
+  }
+
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise((resolveClose, rejectClose) => {
+        server.closeAllConnections();
+        server.close((error) => (error ? rejectClose(error) : resolveClose()));
+      }),
+  };
+}
+
+interface AssetTable {
+  html: string;
+  viewer: Buffer;
+  stencils: Map<string, Buffer>;
+  shapesRoot: string;
+}
+
+async function serveAsset(request: IncomingMessage, response: ServerResponse, table: AssetTable): Promise<void> {
+  response.on("error", () => {}); // page teardown can abort mid-response
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  let body: Buffer | undefined;
+  let type = "text/plain; charset=utf-8";
+  if (url.pathname === "/" || url.pathname === "/index.html") {
+    body = Buffer.from(table.html, "utf8");
+    type = "text/html; charset=utf-8";
+  } else if (url.pathname === VIEWER_ROUTE) {
+    body = table.viewer;
+    type = "application/javascript; charset=utf-8";
+  } else if (url.pathname.startsWith(STENCILS_ROUTE)) {
+    body = table.stencils.get(decodeURIComponent(url.pathname.slice(STENCILS_ROUTE.length)));
+    if (body) type = "text/xml; charset=utf-8";
+  } else if (url.pathname.startsWith(SHAPES_ROUTE)) {
+    // Shape JS files (mxC4.js, mxBasic.js, bpmn/mxBpmnShape2.js, …) are
+    // vendored under assets/drawio/shapes/ when present; a 404 makes the
+    // viewer degrade that shape family to plain rectangles.
+    body = await readShapeFile(table.shapesRoot, url.pathname.slice(SHAPES_ROUTE.length));
+    if (body) type = "application/javascript; charset=utf-8";
+  }
+  if (body) {
+    response.writeHead(200, { "content-type": type, "content-length": body.length });
+    response.end(body);
+  } else {
+    response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    response.end("not found");
+  }
+}
+
+/** Reads a shape file from assets/drawio/shapes/, refusing path escapes. */
+async function readShapeFile(shapesRoot: string, relative: string): Promise<Buffer | undefined> {
+  if (relative.includes("\0") || relative.includes("..")) return undefined;
+  const file = resolve(shapesRoot, decodeURIComponent(relative));
+  if (file !== shapesRoot && !file.startsWith(shapesRoot + sep)) return undefined;
+  return readFile(file).catch(() => undefined);
+}
+
+/**
+ * Builds the embed page: globals the viewer reads at startup
+ * (PROXY_URL/STYLE_PATH/STENCIL_PATH/SHAPES_PATH) are pinned to the local
+ * server before the bundle loads, the diagram XML sits in `data-mxgraph`
+ * HTML-escaped like in the .html export of draw.io, and
+ * `GraphViewer.processElements()` renders it (the bundle processes on load,
+ * which happens before the div exists when the script sits in `<head>`).
+ */
+function embedHtml(xml: string): string {
+  const config = { highlight: "#0000ff", nav: false, resize: true, page: 0, xml };
+  const attribute = escapeHtmlAttribute(JSON.stringify(config));
+  return [
+    "<!doctype html>",
+    '<html><head><meta charset="utf-8"><title>drawio render</title>',
+    "<style>html,body{margin:0;padding:0;background:#ffffff;}</style>",
+    `<script>window.STENCIL_PATH=${JSON.stringify(STENCILS_ROUTE)};window.SHAPES_PATH=${JSON.stringify(SHAPES_ROUTE)};</script>`,
+    '<script>window.STYLE_PATH="/styles";</script>',
+    '<script>window.PROXY_URL="/proxy";</script>',
+    `<script src="${VIEWER_ROUTE}"></script>`,
+    "</head><body>",
+    `<div class="mxgraph" style="background:#ffffff;" data-mxgraph="${attribute}"></div>`,
+    "<script>",
+    'if (typeof GraphViewer === "undefined") { document.body.setAttribute("data-render-error", "viewer.min.js did not load"); }',
+    "else {",
+    '  if (typeof mxStencilRegistry !== "undefined") { mxStencilRegistry.allowEval = true; }',
+    "  GraphViewer.processElements();",
+    "}",
+    "</script>",
+    "</body></html>",
+  ].join("");
+}
+
+/** HTML attribute escaping, as in the .html export of draw.io. */
+function escapeHtmlAttribute(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+/** Aborts every request that is not aimed at the local asset server. */
+function guardRoute(baseUrl: string): (route: Route) => void {
+  return (route) => {
+    try {
+      const url = new URL(route.request().url());
+      if (url.origin === baseUrl) {
+        void route.continue();
+        return;
+      }
+    } catch {
+      // Malformed URL: fall through to the abort below.
+    }
+    void route.abort();
+  };
+}
+
+/**
+ * Launches headless Chromium. Some hardened or sandboxed environments deny
+ * Chromium's Mach-port bootstrap, which only single-process mode survives,
+ * so that is used as a fallback before giving up.
+ */
+async function launchChromium(): Promise<Browser> {
+  try {
+    return await chromium.launch({ headless: true });
+  } catch (error) {
+    try {
+      return await chromium.launch({ headless: true, args: ["--single-process"] });
+    } catch {
+      throw new DrawioRenderError(
+        "cannot launch headless Chromium (run `lv24-diagram doctor` to check the install)",
+        error,
+      );
+    }
+  }
+}
+
+/**
+ * Renders draw.io XML to a PNG file with the vendored viewer and Playwright.
+ * The .drawio source must already be written by the caller — this only
+ * produces the raster. Throws {@link DrawioRenderError} when the viewer or
+ * Chromium is unavailable or the render does not produce a valid PNG.
+ */
+export async function renderDrawioPng(
+  xml: string,
+  out: string,
+  options: DrawioRenderOptions = {},
+): Promise<DrawioRenderedPng> {
+  const trimmed = xml.trim();
+  if (!trimmed.startsWith("<")) {
+    throw new DrawioRenderError("draw.io XML must start with '<' (an <mxfile> or <mxGraphModel> element)");
+  }
+  const width = options.viewportWidth ?? DEFAULT_VIEWPORT.width;
+  const height = options.viewportHeight ?? DEFAULT_VIEWPORT.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
+    throw new DrawioRenderError("viewport dimensions must be positive integers");
+  }
+
+  const server = await startAssetServer(embedHtml(trimmed));
+  let browser: Browser | undefined;
+  try {
+    browser = await launchChromium();
+    const context = await browser.newContext({
+      viewport: { width, height },
+      serviceWorkers: "block",
+    });
+    await context.route("**/*", guardRoute(server.baseUrl));
+    const page = await context.newPage();
+    page.setDefaultTimeout(RENDER_TIMEOUT_MS);
+
+    try {
+      await page.goto(`${server.baseUrl}/`, { waitUntil: "load" });
+      await page.waitForFunction(RENDERED_PREDICATE);
+      const state = await page.evaluate<{ error: string | null; rendered: boolean }>(RENDER_STATE);
+      if (state.error !== null) {
+        throw new DrawioRenderError(`viewer reported: ${state.error}`);
+      }
+      if (!state.rendered) {
+        throw new DrawioRenderError(await describeFailure(page));
+      }
+      // The first SVG paints before lazily-fetched stencil sets are applied;
+      // give those late redraws a beat, then screenshot the finished element.
+      await page.waitForTimeout(STENCIL_SETTLE_MS);
+      const container = page.locator("div.mxgraph").first();
+      await container.screenshot({ path: out, animations: "disabled" });
+    } catch (error) {
+      throw new DrawioRenderError(`draw.io render failed: ${await describeFailure(page)}`, error);
+    }
+
+    const png = await readFile(out).catch(() => undefined);
+    const size = png ? pngSize(png) : undefined;
+    if (!size) {
+      throw new DrawioRenderError(`render did not produce a valid PNG at ${out}`);
+    }
+    return size;
+  } finally {
+    await browser?.close().catch(() => {});
+    await server.close().catch(() => {});
+  }
+}
+
+/**
+ * Evaluated in the page. RENDERED_PREDICATE is polled until the diagram SVG
+ * has real dimensions or the inline bootstrap reported a viewer failure; both
+ * expressions are IIFEs, because a bare `() => …` string evaluates to a
+ * function object (always truthy) instead of being invoked.
+ */
+const RENDERED_PREDICATE = String.raw`(() => {
+  if (document.body.hasAttribute("data-render-error")) return true;
+  const svg = document.querySelector(".mxgraph svg");
+  if (svg !== null && svg.getBoundingClientRect().width > 0) return true;
+  const container = document.querySelector(".mxgraph");
+  return container !== null && (container.textContent ?? "").trim().length > 0;
+})()`;
+
+const RENDER_STATE = String.raw`(() => {
+  const container = document.querySelector(".mxgraph");
+  const svg = document.querySelector(".mxgraph svg");
+  return {
+    error: document.body.hasAttribute("data-render-error")
+      ? String(document.body.getAttribute("data-render-error"))
+      : (container?.textContent ?? "").trim().length > 0 && (svg === null || svg.getBoundingClientRect().width === 0)
+        ? String((container?.textContent ?? "").trim())
+        : null,
+    rendered: svg !== null && svg.getBoundingClientRect().width > 0,
+  };
+})()`;
+
+const FAILURE_TEXT = String.raw`(() => {
+  if (document.body.hasAttribute("data-render-error")) {
+    return String(document.body.getAttribute("data-render-error"));
+  }
+  const text = document.querySelector(".mxgraph")?.textContent;
+  return text !== null && text !== undefined && text.trim().length > 0 ? text.trim() : null;
+})()`;
+
+/** Pulls the viewer's own error text, if any, into the failure message. */
+async function describeFailure(page: Page): Promise<string> {
+  try {
+    const text = await page.evaluate<string | null>(FAILURE_TEXT);
+    return text ? text.slice(0, 200) : "no diagram was rendered";
+  } catch {
+    return "no diagram was rendered";
+  }
+}

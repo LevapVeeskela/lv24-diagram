@@ -1,4 +1,3 @@
-import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,11 +13,12 @@ import {
 } from "../config.js";
 import { DrawioClient } from "../drawio/client.js";
 import { renderC4Drawio } from "../drawio/c4ppr.js";
+import { renderDrawioPng } from "../drawio/render.js";
 import type { C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
   readManifest,
   saveDiagram,
-  slugify,
+  saveDrawioDiagram,
   summarizeManifest,
   writeManifest,
 } from "../docs/repository.js";
@@ -141,35 +141,6 @@ function themeOf(value: string | undefined): MermaidTheme | undefined {
   return value;
 }
 
-const DRAWIO_FILE_PATTERN = /^(\d{2,})-(.+)\.drawio$/;
-
-/**
- * Stores a generated .drawio under the docs directory as NN-slug.drawio, reusing the index when the
- * same slug already exists. saveDiagram() is tied to .mmd sources, so the numbering rule
- * (two-digit NN, slugify, reuse on same slug) is applied here directly.
- */
-async function saveC4Drawio(
-  runtime: Runtime,
-  title: string,
-  xml: string,
-): Promise<{ index: string; slug: string; path: string }> {
-  await mkdir(runtime.docsDir, { recursive: true });
-  const slug = slugify(title);
-  const names = await readdir(runtime.docsDir);
-  let index: string | undefined;
-  let max = 0;
-  for (const name of names) {
-    const drawio = DRAWIO_FILE_PATTERN.exec(name);
-    if (drawio?.[1] && drawio[2] === slug) index = drawio[1];
-    const numbered = /^(\d{2})-/.exec(name);
-    if (numbered?.[1]) max = Math.max(max, Number(numbered[1]));
-  }
-  const resolvedIndex = index ?? String(max + 1).padStart(2, "0");
-  const path = join(runtime.docsDir, `${resolvedIndex}-${slug}.drawio`);
-  await writeFile(path, xml, "utf8");
-  return { index: resolvedIndex, slug, path };
-}
-
 async function manifestHash(runtime: Runtime): Promise<{ hash: string; manifest: Awaited<ReturnType<typeof readManifest>> }> {
   const manifest = await readManifest(runtime.docsDir);
   const hash = Object.values(manifest.diagrams)
@@ -196,7 +167,7 @@ async function publishToBrain(runtime: Runtime, dryRun = false): Promise<unknown
     `- Content hash: \`${hash}\``,
     `- Published by ${SERVER_NAME} ${VERSION} on ${new Date().toISOString()}`,
     "",
-    "The .mmd files are the source of truth; PNG/SVG are generated.",
+    "Sources are `.mmd` (mermaid) and `.drawio` (C4-PPR, human-editable); PNG/SVG are generated.",
   ].join("\n");
   const safeBody = redactSecrets(body);
   if (dryRun) {
@@ -341,23 +312,33 @@ export function buildServer(runtime: Runtime): McpServer {
     {
       title: "Generate C4-PPR draw.io",
       description:
-        "Render a C4 model (persons, systems, components, modules, db/broker, info objects) into the corporate C4-PPR draw.io notation and save it as NN-slug.drawio under docs.dir. Returns the file path plus node/edge counts. PNG export of .drawio is not supported here.",
+        "Render a C4 model (persons, systems, components, modules, db/broker, info objects) into the corporate C4-PPR draw.io notation and save it as NN-slug.drawio under docs.dir, recorded in .diagrams.json and the README index. Optional render=true additionally exports NN-slug.drawio.png via the headless viewer. Returns the file path plus node/edge counts.",
       inputSchema: {
         model: c4ModelSchema.describe(
           "C4 model: title, kind (C2 container/context or DD deployment), nodes, edges",
         ),
+        render: z.boolean().optional().describe("Also export NN-slug.drawio.png via the headless draw.io viewer (requires Chromium)"),
       },
     },
-    async ({ model }) => {
+    async ({ model, render }) => {
       try {
         const xml = renderC4Drawio(model);
-        const saved = await saveC4Drawio(runtime, model.title, xml);
+        const saved = await saveDrawioDiagram({ dir: runtime.docsDir, title: model.title, drawio: xml });
+        let png: { path: string; width: number; height: number } | undefined;
+        if (render) {
+          const pngPath = join(runtime.docsDir, `${saved.index}-${saved.slug}.drawio.png`);
+          const rendered = await renderDrawioPng(xml, pngPath);
+          // refresh manifest/README so the entry carries the png flag (save is idempotent by title)
+          await saveDrawioDiagram({ dir: runtime.docsDir, title: model.title, drawio: xml, png: true });
+          png = { path: pngPath, width: rendered.width, height: rendered.height };
+        }
         return ok({
           path: saved.path,
           index: saved.index,
           slug: saved.slug,
           nodes: model.nodes.length,
           edges: model.edges.length,
+          ...(png ? { png: png.path, width: png.width, height: png.height } : {}),
         });
       } catch (error) {
         return fail(error);

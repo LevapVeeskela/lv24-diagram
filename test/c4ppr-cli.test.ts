@@ -11,6 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import type { DiagramConfig } from "../src/config.js";
 import type { C4Model } from "../src/drawio/c4ppr-types.js";
+import { readManifest } from "../src/docs/repository.js";
 import { buildServer, createRuntime } from "../src/mcp/server.js";
 
 const MODEL: C4Model = {
@@ -137,15 +138,28 @@ test("diagram_c4_drawio is registered and stores the .drawio under docs.dir", as
       const saved = JSON.parse(firstText(call as ToolResult)) as {
         path: string;
         index: string;
+        slug: string;
         nodes: number;
         edges: number;
       };
       assert.match(saved.path, /01-payment-processing\.drawio$/);
+      assert.equal(saved.index, "01");
+      assert.equal(saved.slug, "payment-processing");
       assert.equal(saved.nodes, 3);
       assert.equal(saved.edges, 1);
       const xml = await readFile(saved.path, "utf8");
       assert.match(xml, /<mxfile/);
       assert.match(xml, /%c4Name%/);
+
+      const manifest = await readManifest(dir);
+      const entry = manifest.diagrams["payment-processing"];
+      assert.ok(entry, "manifest records the .drawio entry");
+      assert.equal(entry?.format, "drawio");
+      assert.equal(entry?.index, "01");
+      assert.equal(entry?.title, "Payment processing");
+      assert.ok(entry?.hash, "manifest entry carries a content hash");
+      const readme = await readFile(join(dir, "README.md"), "utf8");
+      assert.match(readme, /\| 01 \| Payment processing \| \[\.drawio\]\(01-payment-processing\.drawio\) \|/);
 
       const repeat = await client.callTool({
         name: "diagram_c4_drawio",
@@ -153,6 +167,16 @@ test("diagram_c4_drawio is registered and stores the .drawio under docs.dir", as
       });
       const repeated = JSON.parse(firstText(repeat as ToolResult)) as { path: string };
       assert.equal(repeated.path, saved.path, "same title reuses the same NN-slug.drawio file");
+
+      const manifestAfter = await readManifest(dir);
+      assert.equal(
+        Object.keys(manifestAfter.diagrams).length,
+        1,
+        "repeat save updates the manifest entry instead of duplicating",
+      );
+      assert.equal(manifestAfter.diagrams["payment-processing"]?.index, "01");
+      const readmeAfter = await readFile(join(dir, "README.md"), "utf8");
+      assert.equal((readmeAfter.match(/\| 01 \|/g) ?? []).length, 1, "README row is replaced, not duplicated");
     } finally {
       await Promise.all([server.close(), client.close()]);
     }
