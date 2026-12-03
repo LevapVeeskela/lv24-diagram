@@ -12,6 +12,8 @@ import { ConfluenceUploadError, uploadConfluenceAttachment } from "./confluence/
 import { DrawioClient } from "./drawio/client.js";
 import { c4Pages } from "./drawio/c4ppr.js";
 import { prepareC4Document } from "./drawio/c4-export.js";
+import { importC4Drawio } from "./drawio/c4-import.js";
+import { diffC4 } from "./drawio/c4-diff.js";
 import { relationshipMatrixCsv } from "./drawio/access-matrix.js";
 import type { C4Document, C4Model } from "./drawio/c4ppr-types.js";
 import { chromiumAvailable } from "./drawio/render.js";
@@ -219,7 +221,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
   } catch (error) {
     console.error(`${inPath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
@@ -284,6 +286,54 @@ async function commandC4(args: CliArgs): Promise<number> {
   }
   console.log(JSON.stringify(report, null, 2));
   return 0;
+}
+
+/** Import/diff are local, read-only with respect to source files. */
+function distinctPaths(inputs:string[],outputs:string[]){
+  const key=(p:string)=>process.platform==="win32"?resolve(p).toLowerCase():resolve(p);
+  const out=outputs.map(key);
+  if(new Set(out).size!==out.length||inputs.map(key).some(p=>out.includes(p)))throw new Error("output paths must be distinct from inputs and each other");
+}
+async function writeJson(path:string,value:unknown){
+  const target=resolve(path);await mkdir(dirname(target),{recursive:true});
+  await writeFile(target,JSON.stringify(value,null,2)+"\n","utf8");
+}
+async function commandC4Import(args:CliArgs):Promise<number>{
+  const input=flagString(args,"in"),out=flagString(args,"out"),modelPath=flagString(args,"model");
+  if(!input||!out){console.error("usage: c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial]");return 2;}
+  try{
+    distinctPaths([input],[out,...(modelPath?[modelPath]:[])]);
+    const imported=importC4Drawio(await readFile(resolve(input),"utf8"));
+    await writeJson(out,imported);
+    if(modelPath){
+      if(!imported.complete&&!flagBoolean(args,"allow-partial")){
+        console.error("incomplete import; inspect report before using --allow-partial");return 2;
+      }
+      const candidate=c4DocumentSchema.parse(imported.document);
+      await writeJson(modelPath,candidate);
+    }
+    console.log(JSON.stringify({report:resolve(out),complete:imported.complete,pages:imported.document.pages.length,warnings:imported.warnings.length,...(modelPath?{model:resolve(modelPath)}:{})}));
+    return imported.complete||flagBoolean(args,"allow-partial")?0:2;
+  }catch(error){console.error("C4 import failed: "+errorMessage(error));return 2;}
+}
+async function selectC4Page(path:string,pageFlag:string|undefined):Promise<C4Model>{
+  const raw=JSON.parse((await readFile(resolve(path),"utf8")).replace(/^\uFEFF/,""));
+  const model=c4DocumentSchema.parse(raw),pages=c4Pages(model);
+  if(pages.length!==1&&!pageFlag)throw new Error("multi-page input requires an explicit page number");
+  const index=pageFlag===undefined?1:Number(pageFlag);
+  if(!Number.isInteger(index)||index<1||index>pages.length)throw new Error("invalid page number");
+  return pages[index-1]!;
+}
+async function commandC4Diff(args:CliArgs):Promise<number>{
+  const before=flagString(args,"before"),after=flagString(args,"after"),out=flagString(args,"out"),model=flagString(args,"model");
+  if(!before||!after||!out){console.error("usage: c4-diff --before <model.json> --after <model.json> --out <report.json> [--before-page N] [--after-page N] [--model <overlay.json>]");return 2;}
+  try{
+    distinctPaths([before,after],[out,...(model?[model]:[])]);
+    const result=diffC4(await selectC4Page(before,flagString(args,"before-page")),await selectC4Page(after,flagString(args,"after-page")));
+    await writeJson(out,result);
+    if(model)await writeJson(model,result.overlay);
+    console.log(JSON.stringify({report:resolve(out),summary:result.summary,...(model?{model:resolve(model)}:{})}));return 0;
+  }catch(error){console.error("C4 diff failed: "+errorMessage(error));return 2;}
 }
 
 // Human-run helper for external writes: agents never publish to Confluence
@@ -475,6 +525,8 @@ function usage(): string {
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
     "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--matrix <file.csv>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
+    "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial]",
+    "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram confluence-upload --page <id> --base-url <url> --file <path> [--user <login>]",
     "                                       attach a file to a Confluence page (external write; human-run)",
     "  lv24-diagram brain                   print the curated project context",
@@ -500,6 +552,10 @@ async function main(): Promise<number> {
       return commandScan(args);
     case "c4":
       return commandC4(args);
+    case "c4-import":
+      return commandC4Import(args);
+    case "c4-diff":
+      return commandC4Diff(args);
     case "confluence-upload":
       return commandConfluenceUpload(args);
     case "brain":

@@ -185,3 +185,8 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Stage XML and PNG before publication; report estimated and actual geometry separately.
 - Generate relationship/ACL matrices from the source model via CLI and MCP, retaining unknowns.
 - Add reproducible 100/250/500-node sparse-chain generation benchmark.
+
+- Add graph-aware boundary order and alternative edge routing candidates with stable relationship identities.
+- Preserve explicit semantic metadata in native Draw.io output; add bounded read-only import for plain/compressed XML, inventory and explicit loss warnings.
+- Add C4 semantic diff by stable IDs/refs and lifecycle overlay, including field-level ACL changes.
+- Expose import/diff in CLI and MCP; add round-trip, malformed XML, decompression limit and integration regression tests.

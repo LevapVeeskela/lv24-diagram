@@ -262,3 +262,47 @@ test("MCP optionally returns a relationship matrix with unknown access preserved
    }finally{await Promise.all([server.close(),client.close()]);}
  });
 });
+
+test("CLI import and diff round trip, and partial import never silently writes a model",async()=>{
+ await withTempDir(async dir=>{
+   const input=join(dir,"source.json"),xml=join(dir,"source.drawio"),report=join(dir,"import.json"),model=join(dir,"imported.json");
+   await writeFile(input,JSON.stringify(MODEL),"utf8");
+   assert.equal((await runCli(["c4","--in",input,"--out",xml])).code,0);
+   const original=await readFile(xml,"utf8");
+   const run=await runCli(["c4-import","--in",xml,"--out",report,"--model",model]);
+   assert.equal(run.code,0,run.stderr);
+   assert.equal(JSON.parse(await readFile(report,"utf8")).complete,true);
+   assert.equal(await readFile(xml,"utf8"),original);
+   const diffPath=join(dir,"diff.json");
+   const diff=await runCli(["c4-diff","--before",input,"--after",model,"--out",diffPath]);
+   assert.equal(diff.code,0,diff.stderr);
+   assert.equal(JSON.parse(await readFile(diffPath,"utf8")).summary.edges.changed,0);
+   const partial=join(dir,"partial.drawio"),partialModel=join(dir,"partial.json");
+   await writeFile(partial,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="x" vertex="1" parent="1" value="unknown"/></root></mxGraphModel>',"utf8");
+   const rejected=await runCli(["c4-import","--in",partial,"--out",report,"--model",partialModel]);
+   assert.equal(rejected.code,2);
+   assert.equal(existsSync(partialModel),false);
+   assert.equal(JSON.parse(await readFile(report,"utf8")).complete,false);
+ });
+});
+
+test("MCP import and semantic diff expose evidence and perform no file writes",async()=>{
+ await withTempDir(async dir=>{
+   const server=buildServer(testRuntime(dir));
+   const [ct,st]=InMemoryTransport.createLinkedPair();
+   const client=new Client({name:"import-test",version:"1.0.0"});
+   await Promise.all([server.connect(st),client.connect(ct)]);
+   try{
+     const {emitC4Drawio}=await import("../src/drawio/c4ppr.js");
+     const xml=emitC4Drawio(MODEL);
+     const imported=await client.callTool({name:"diagram_c4_import",arguments:{xml}});
+     assert.ok(!imported.isError,JSON.stringify(imported.content));
+     const r=JSON.parse(firstText(imported as ToolResult));
+     assert.equal(r.complete,true);assert.equal(r.inventory,undefined);
+     const compared=await client.callTool({name:"diagram_c4_diff",arguments:{before:MODEL,after:r.document.pages[0]}});
+     assert.ok(!compared.isError,JSON.stringify(compared.content));
+     assert.equal(JSON.parse(firstText(compared as ToolResult)).summary.nodes.changed,0);
+     assert.deepEqual(await readdir(dir),[]);
+   }finally{await Promise.all([server.close(),client.close()]);}
+ });
+});

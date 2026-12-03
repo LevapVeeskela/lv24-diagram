@@ -57,7 +57,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
       if(!winner)throw new Error(`page ${i+1}: all ${shortlist.length} rendered candidates rejected: ${lastError instanceof Error?lastError.message:String(lastError)}`,{cause:lastError});
       pages.push({...winner,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
     }
-    const xml=combineC4Pages(pages.map(p=>p.candidate.xml),"pages" in model);
+    const xml=combineC4Pages(pages.map(p=>p.candidate.xml),"pages" in model,model.title);
     const estimated=summarizeC4Quality(xml);
     const verified=withPng&&pages.every(p=>p.render?.geometry?.verified===true);
     const quality={...estimated,status:withPng?(verified&&estimated.reviewLabels===0?"rendered-clear":"review-required"):estimated.status,

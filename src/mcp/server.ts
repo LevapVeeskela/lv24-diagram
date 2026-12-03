@@ -14,6 +14,8 @@ import {
 import { DrawioClient } from "../drawio/client.js";
 import { c4Pages } from "../drawio/c4ppr.js";
 import { prepareC4Document } from "../drawio/c4-export.js";
+import { importC4Drawio } from "../drawio/c4-import.js";
+import { diffC4 } from "../drawio/c4-diff.js";
 import { buildRelationshipMatrix } from "../drawio/access-matrix.js";
 import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
@@ -371,6 +373,25 @@ export function buildServer(runtime: Runtime): McpServer {
       }
     },
   );
+
+  server.registerTool("diagram_c4_import",{
+    title:"Inspect existing Draw.io XML",
+    description:"Read-only semantic extraction of C4-PPR Draw.io XML, including compressed pages. Returns warnings; incomplete candidates must be reviewed. No external requests or file writes.",
+    inputSchema:{xml:z.string().max(8*1024*1024),includeInventory:z.boolean().optional()}
+  },async({xml,includeInventory})=>{
+    try{
+      const {inventory,...result}=importC4Drawio(xml);
+      return ok({...result,...(includeInventory?{inventory}:{})});
+    }catch(error){return fail(error);}
+  });
+
+  server.registerTool("diagram_c4_diff",{
+    title:"Compare two C4 views",
+    description:"Compare matching view kinds by stable node IDs and relationship refs; returns field-level changes and an optional-render lifecycle overlay. No writes.",
+    inputSchema:{before:c4ModelSchema,after:c4ModelSchema}
+  },async({before,after})=>{
+    try{return ok(diffC4(before,after));}catch(error){return fail(error);}
+  });
 
   server.registerTool(
     "schema_tables",
