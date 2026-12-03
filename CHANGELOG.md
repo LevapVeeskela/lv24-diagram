@@ -2,6 +2,41 @@
 
 All notable changes to this project are documented here. Format: Keep a Changelog, SemVer.
 
+## [0.3.0] — 2026-12-03
+
+### Added
+
+- **C4-PPR draw.io generator** (`src/drawio/c4ppr.ts`): emits a valid `.drawio`
+  (`mxfile`/`mxGraphModel`) from a structured model — corporate C4-PPR notation
+  palette (fill = element class, stroke = lifecycle existing/new/changed/removed),
+  placeholder labels driven by `c4Name`/`c4Description`/`c4Type`/`c4Technology`
+  attributes (the `label` field stays derived, per the source convention),
+  lane columns as subsystem boundaries, optional legend. Deterministic output.
+- **CLI `c4`** — `lv24-diagram c4 --in <model.json> --out <file.drawio>
+  [--title <title>]`; invalid input → message + exit 2.
+- **MCP tool `diagram_c4_drawio`** — saves the generated `.drawio` into the
+  docs directory under the common `NN-slug` naming.
+- **Architecture lint profile** — `diagram_lint` accepts `kind: "architecture"`
+  (nodes ≤ 80 by default vs 15, depth ≤ 6, optional `require_legend` warning);
+  configurable via the new `lint.architecture` config section (defaults live in
+  `ARCHITECTURE_LINT_DEFAULTS`, mirrored in `diagram.config.schema.json`).
+  The default budget and existing behaviour are unchanged.
+
+### Changed
+
+- Node `lifecycle` (existing/new/changed/removed) is encoded as the border/line
+  colour per the PPR notation; nodes default to `existing`.
+- Types for the C4 model live in `src/drawio/c4ppr-types.ts` (shared by the
+  generator, CLI and MCP tool).
+
+### Notes
+
+- Corporate notation fixtures in `test/fixtures/c4-ppr/` are local-only
+  (git-ignored) — the repository is public, the notation belongs to the
+  internal architecture space.
+- Headless `.drawio` → PNG rendering and a Confluence bridge are deliberately
+  out of scope (see the spec, §1 non-goals).
+
 ## [0.2.1] — 2026-11-25
 
 ### Added

@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
+import { ARCHITECTURE_LINT_DEFAULTS } from "./mermaid/lint.js";
+
 export interface DatabaseConfig {
   kind: "postgres";
   host: string;
@@ -51,12 +53,28 @@ export interface BrainConfig {
   binary?: string;
 }
 
+export interface LintArchitectureConfig {
+  /** Recommended node budget for architecture diagrams (the hard limit is double). */
+  maxNodes: number;
+  /** Recommended graph depth (longest path in edges) for architecture diagrams. */
+  maxDepth: number;
+  /** Require a "Легенда" subgraph/node in architecture diagrams (reported as a warning). */
+  requireLegend: boolean;
+}
+
+export interface LintConfig {
+  /** Per-kind lint budgets; the non-architecture budget stays at the built-in defaults. */
+  architecture: LintArchitectureConfig;
+}
+
 export interface DiagramConfig {
   docs: DocsConfig;
   database?: DatabaseConfig;
   drawio: DrawioConfig;
   arch: ArchConfig;
   brain: BrainConfig;
+  /** Lint budgets; loadConfig always fills this, but hand-built configs may omit it. */
+  lint?: LintConfig;
   /** Absolute path of the config file that was loaded, when any. */
   sourcePath?: string;
 }
@@ -68,11 +86,20 @@ export class ConfigError extends Error {
   }
 }
 
+const LINT_DEFAULTS: LintConfig = {
+  architecture: {
+    maxNodes: ARCHITECTURE_LINT_DEFAULTS.maxNodes,
+    maxDepth: ARCHITECTURE_LINT_DEFAULTS.maxDepth,
+    requireLegend: ARCHITECTURE_LINT_DEFAULTS.requireLegend,
+  },
+};
+
 const DEFAULTS: Omit<DiagramConfig, "sourcePath"> = {
   docs: { dir: "docs/architecture", theme: "default", backgroundColor: "#ffffff" },
   drawio: { url: "http://127.0.0.1:3214/mcp", editorUrl: "http://127.0.0.1:3214/" },
   arch: { maxFiles: 4000 },
   brain: { enabled: true },
+  lint: LINT_DEFAULTS,
 };
 
 const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -140,6 +167,14 @@ function asBoolean(value: unknown, path: string, fallback: boolean): boolean {
   return value;
 }
 
+function asPositiveInteger(value: unknown, path: string, fallback: number): number {
+  const value_ = asNumber(value, path, fallback);
+  if (!Number.isInteger(value_) || value_ <= 0) {
+    throw new ConfigError(`${path} must be a positive integer`);
+  }
+  return value_;
+}
+
 function asStringArray(value: unknown, path: string, fallback: string[]): string[] {
   if (value === undefined) return fallback;
   if (!Array.isArray(value) || value.length === 0 || value.some((item) => typeof item !== "string")) {
@@ -189,6 +224,31 @@ function parseDatabase(raw: unknown): DatabaseConfig | undefined {
   };
 }
 
+function parseLint(raw: unknown): LintConfig {
+  if (raw === undefined || raw === null) return LINT_DEFAULTS;
+  const value = asRecord(raw, "lint");
+  const architecture = asRecord(value.architecture ?? {}, "lint.architecture");
+  return {
+    architecture: {
+      maxNodes: asPositiveInteger(
+        architecture.maxNodes,
+        "lint.architecture.maxNodes",
+        LINT_DEFAULTS.architecture.maxNodes,
+      ),
+      maxDepth: asPositiveInteger(
+        architecture.maxDepth,
+        "lint.architecture.maxDepth",
+        LINT_DEFAULTS.architecture.maxDepth,
+      ),
+      requireLegend: asBoolean(
+        architecture.requireLegend,
+        "lint.architecture.requireLegend",
+        LINT_DEFAULTS.architecture.requireLegend,
+      ),
+    },
+  };
+}
+
 function mergeConfig(raw: unknown, sourcePath?: string): DiagramConfig {
   const root = raw === undefined ? {} : asRecord(raw, "config");
   const docs = asRecord(root.docs ?? {}, "docs");
@@ -222,6 +282,7 @@ function mergeConfig(raw: unknown, sourcePath?: string): DiagramConfig {
         ? { binary: brain.binary }
         : {}),
     },
+    lint: parseLint(root.lint),
   };
 
   const database = parseDatabase(root.database);

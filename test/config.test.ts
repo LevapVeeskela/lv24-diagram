@@ -99,3 +99,51 @@ test("config without passwordFile keeps the inline password", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("lint.architecture falls back to the built-in defaults without a lint section", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lv24-diagram-config-"));
+  try {
+    const configPath = join(dir, "diagram.config.json");
+    await writeFile(configPath, JSON.stringify({ docs: { dir: "docs/architecture" } }), "utf8");
+    const config = await loadConfig({ path: configPath });
+    assert.ok(config.lint, "loadConfig always fills the lint section");
+    assert.deepEqual(config.lint.architecture, { maxNodes: 80, maxDepth: 6, requireLegend: false });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("lint.architecture accepts explicit budgets", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lv24-diagram-config-"));
+  try {
+    const configPath = join(dir, "diagram.config.json");
+    const config = {
+      lint: { architecture: { maxNodes: 120, maxDepth: 8, requireLegend: true } },
+    };
+    await writeFile(configPath, JSON.stringify(config), "utf8");
+    const loaded = await loadConfig({ path: configPath });
+    assert.ok(loaded.lint);
+    assert.deepEqual(loaded.lint.architecture, { maxNodes: 120, maxDepth: 8, requireLegend: true });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("lint.architecture rejects non-positive and non-numeric budgets", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lv24-diagram-config-"));
+  try {
+    const configPath = join(dir, "diagram.config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({ lint: { architecture: { maxNodes: 0 } } }),
+      "utf8",
+    );
+    await assert.rejects(loadConfig({ path: configPath }), /lint\.architecture\.maxNodes must be a positive integer/);
+
+    const invalidDepth = { lint: { architecture: { maxDepth: "six" } } };
+    await writeFile(configPath, JSON.stringify(invalidDepth), "utf8");
+    await assert.rejects(loadConfig({ path: configPath }), /lint\.architecture\.maxDepth must be a number/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -1,4 +1,5 @@
-import { basename, resolve } from "node:path";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -12,9 +13,12 @@ import {
   resolveDocsDir,
 } from "../config.js";
 import { DrawioClient } from "../drawio/client.js";
+import { renderC4Drawio } from "../drawio/c4ppr.js";
+import type { C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
   readManifest,
   saveDiagram,
+  slugify,
   summarizeManifest,
   writeManifest,
 } from "../docs/repository.js";
@@ -22,8 +26,55 @@ import { errorMessage, log } from "../log.js";
 import { buildErDiagram } from "../schema/er.js";
 import { PostgresIntrospector } from "../schema/postgres.js";
 import { isMermaidTheme, renderMermaid, type MermaidTheme } from "../mermaid/render.js";
-import { DEFAULT_BUDGET, lintMermaid } from "../mermaid/lint.js";
+import { ARCHITECTURE_BUDGET, DEFAULT_BUDGET, lintMermaid } from "../mermaid/lint.js";
 import { SERVER_NAME, VERSION } from "../version.js";
+
+/** Node kinds of the C4-PPR notation (see src/drawio/c4ppr-types.ts). */
+const C4_NODE_KINDS = [
+  "person",
+  "ext-person",
+  "system",
+  "ext-system",
+  "component",
+  "ext-component",
+  "module",
+  "ext-module",
+  "db",
+  "broker",
+  "deployment-node",
+  "info",
+] as const;
+
+const c4NodeSchema: z.ZodType<C4Node> = z.object({
+  id: z.string().min(1).describe("Stable node id used as the draw.io object id"),
+  kind: z.enum(C4_NODE_KINDS),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  type: z.string().optional().describe("c4Type"),
+  technology: z.string().optional().describe("c4Technology"),
+  instances: z.string().optional().describe("DD only: c4Instances"),
+  specifications: z.string().optional().describe("DD only: c4Specifications"),
+  lane: z.string().optional().describe("Owning subsystem/boundary name"),
+});
+
+const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
+  from: z.string().min(1),
+  to: z.string().min(1),
+  name: z.string().optional(),
+  technology: z.string().optional(),
+  format: z.string().optional(),
+  route: z.string().optional(),
+  numbers: z.string().optional(),
+});
+
+/** Wire contract of the C4-PPR model shared by the `diagram_c4_drawio` tool and the `c4` CLI command. */
+export const c4ModelSchema: z.ZodType<C4Model> = z.object({
+  title: z.string().min(1).describe("Diagram title; becomes the NN-slug.drawio file name"),
+  kind: z.enum(["C2", "DD"]),
+  nodes: z.array(c4NodeSchema),
+  edges: z.array(c4EdgeSchema),
+  lanes: z.array(z.string().min(1)).optional().describe("Subsystem/boundary names left-to-right; derived from nodes when omitted"),
+});
 
 export interface Runtime {
   config: DiagramConfig;
@@ -88,6 +139,35 @@ function themeOf(value: string | undefined): MermaidTheme | undefined {
     throw new Error(`Unknown theme "${value}". Use default, base, dark, forest or neutral.`);
   }
   return value;
+}
+
+const DRAWIO_FILE_PATTERN = /^(\d{2,})-(.+)\.drawio$/;
+
+/**
+ * Stores a generated .drawio under the docs directory as NN-slug.drawio, reusing the index when the
+ * same slug already exists. saveDiagram() is tied to .mmd sources, so the numbering rule
+ * (two-digit NN, slugify, reuse on same slug) is applied here directly.
+ */
+async function saveC4Drawio(
+  runtime: Runtime,
+  title: string,
+  xml: string,
+): Promise<{ index: string; slug: string; path: string }> {
+  await mkdir(runtime.docsDir, { recursive: true });
+  const slug = slugify(title);
+  const names = await readdir(runtime.docsDir);
+  let index: string | undefined;
+  let max = 0;
+  for (const name of names) {
+    const drawio = DRAWIO_FILE_PATTERN.exec(name);
+    if (drawio?.[1] && drawio[2] === slug) index = drawio[1];
+    const numbered = /^(\d{2})-/.exec(name);
+    if (numbered?.[1]) max = Math.max(max, Number(numbered[1]));
+  }
+  const resolvedIndex = index ?? String(max + 1).padStart(2, "0");
+  const path = join(runtime.docsDir, `${resolvedIndex}-${slug}.drawio`);
+  await writeFile(path, xml, "utf8");
+  return { index: resolvedIndex, slug, path };
 }
 
 async function manifestHash(runtime: Runtime): Promise<{ hash: string; manifest: Awaited<ReturnType<typeof readManifest>> }> {
@@ -191,14 +271,27 @@ export function buildServer(runtime: Runtime): McpServer {
       inputSchema: {
         mermaid: z.string().min(1),
         max_nodes: z.number().int().min(1).max(200).optional(),
+        kind: z
+          .enum(["default", "architecture"])
+          .optional()
+          .describe(
+            "Budget profile: architecture (C2/DD views) allows more nodes/depth and supports requireLegend; default keeps the built-in limits",
+          ),
+        require_legend: z.boolean().optional().describe("architecture kind only: report a warning when no legend is present"),
       },
     },
-    async ({ mermaid, max_nodes }) => {
+    async ({ mermaid, max_nodes, kind, require_legend }) => {
       try {
-        const budget = max_nodes
-          ? { ...DEFAULT_BUDGET, maxNodes: max_nodes, maxNodesHard: Math.max(max_nodes * 2, max_nodes) }
-          : undefined;
-        return ok(lintMermaid(mermaid, budget));
+        const base =
+          kind === "architecture"
+            ? { ...ARCHITECTURE_BUDGET, ...(runtime.config.lint ? { ...runtime.config.lint.architecture } : {}) }
+            : DEFAULT_BUDGET;
+        const budget = {
+          ...base,
+          ...(max_nodes ? { maxNodes: max_nodes, maxNodesHard: Math.max(max_nodes * 2, max_nodes) } : {}),
+          ...(require_legend !== undefined ? { requireLegend: require_legend } : {}),
+        };
+        return ok(lintMermaid(mermaid, budget, kind));
       } catch (error) {
         return fail(error);
       }
@@ -237,6 +330,35 @@ export function buildServer(runtime: Runtime): McpServer {
         const brain =
           publish_to_brain === false ? { published: false, reason: "disabled by request" } : await publishToBrain(runtime);
         return ok({ ...saved, brain });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "diagram_c4_drawio",
+    {
+      title: "Generate C4-PPR draw.io",
+      description:
+        "Render a C4 model (persons, systems, components, modules, db/broker, info objects) into the corporate C4-PPR draw.io notation and save it as NN-slug.drawio under docs.dir. Returns the file path plus node/edge counts. PNG export of .drawio is not supported here.",
+      inputSchema: {
+        model: c4ModelSchema.describe(
+          "C4 model: title, kind (C2 container/context or DD deployment), nodes, edges",
+        ),
+      },
+    },
+    async ({ model }) => {
+      try {
+        const xml = renderC4Drawio(model);
+        const saved = await saveC4Drawio(runtime, model.title, xml);
+        return ok({
+          path: saved.path,
+          index: saved.index,
+          slug: saved.slug,
+          nodes: model.nodes.length,
+          edges: model.edges.length,
+        });
       } catch (error) {
         return fail(error);
       }

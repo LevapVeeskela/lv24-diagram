@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+import type { DiagramConfig } from "../src/config.js";
+import type { C4Model } from "../src/drawio/c4ppr-types.js";
+import { buildServer, createRuntime } from "../src/mcp/server.js";
+
+const MODEL: C4Model = {
+  title: "Payment processing",
+  kind: "C2",
+  nodes: [
+    { id: "clerk", kind: "person", name: "Clerk" },
+    { id: "core", kind: "system", name: "Core", description: "Processing core" },
+    { id: "db", kind: "db", name: "Payment DB" },
+  ],
+  edges: [{ from: "clerk", to: "core", name: "submits payment", route: "HTTPS" }],
+};
+
+interface CliRun {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+function runCli(args: string[]): Promise<CliRun> {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [join(process.cwd(), "dist", "src", "cli.js"), ...args]);
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", rejectRun);
+    child.on("close", (code) => resolveRun({ code: code ?? -1, stdout, stderr }));
+  });
+}
+
+async function withTempDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), "lv24-diagram-c4-"));
+  try {
+    return await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+type ToolResult = { content?: Array<{ type: string; text?: string }>; isError?: boolean };
+
+function firstText(result: ToolResult): string {
+  const block = result.content?.[0];
+  assert.equal(block?.type, "text");
+  return block?.text ?? "";
+}
+
+function testRuntime(docsDir: string): ReturnType<typeof createRuntime> {
+  const config: DiagramConfig = {
+    docs: { dir: docsDir, theme: "default", backgroundColor: "#ffffff" },
+    drawio: { url: "http://127.0.0.1:3214/mcp", editorUrl: "http://127.0.0.1:3214/" },
+    arch: { maxFiles: 10 },
+    brain: { enabled: false },
+  };
+  return createRuntime(config, docsDir);
+}
+
+test("cli c4 renders a minimal C4 model to a .drawio file", async () => {
+  await withTempDir(async (dir) => {
+    const modelPath = join(dir, "model.json");
+    const outPath = join(dir, "payment.drawio");
+    await writeFile(modelPath, JSON.stringify(MODEL), "utf8");
+
+    const run = await runCli(["c4", "--in", modelPath, "--out", outPath]);
+
+    assert.equal(run.code, 0, run.stderr);
+    const xml = await readFile(outPath, "utf8");
+    assert.match(xml, /<mxfile/);
+    assert.match(xml, /%c4Name%/);
+    const report = JSON.parse(run.stdout) as { path: string; nodes: number; edges: number };
+    assert.equal(report.path, outPath);
+    assert.equal(report.nodes, 3);
+    assert.equal(report.edges, 1);
+  });
+});
+
+test("cli c4 exits 2 with a clear message for missing, broken or invalid input", async () => {
+  await withTempDir(async (dir) => {
+    const outPath = join(dir, "out.drawio");
+
+    const missing = await runCli(["c4", "--in", join(dir, "nope.json"), "--out", outPath]);
+    assert.equal(missing.code, 2);
+    assert.match(missing.stderr, /Model file not found/);
+
+    const broken = join(dir, "broken.json");
+    await writeFile(broken, "{not json", "utf8");
+    const invalidJson = await runCli(["c4", "--in", broken, "--out", outPath]);
+    assert.equal(invalidJson.code, 2);
+    assert.match(invalidJson.stderr, /not valid JSON/);
+
+    const invalid = join(dir, "invalid.json");
+    await writeFile(invalid, JSON.stringify({ title: "x", kind: "C4", nodes: [], edges: [] }), "utf8");
+    const invalidModel = await runCli(["c4", "--in", invalid, "--out", outPath]);
+    assert.equal(invalidModel.code, 2);
+    assert.match(invalidModel.stderr, /not a valid C4 model/);
+    assert.match(invalidModel.stderr, /kind/);
+    assert.equal(existsSync(outPath), false, "no file is written on failure");
+  });
+});
+
+test("diagram_c4_drawio is registered and stores the .drawio under docs.dir", async () => {
+  await withTempDir(async (dir) => {
+    const server = buildServer(testRuntime(dir));
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(clientTransport), client.connect(serverTransport)]);
+    try {
+      const listed = await client.listTools();
+      assert.ok(
+        listed.tools.some((tool) => tool.name === "diagram_c4_drawio"),
+        "diagram_c4_drawio is registered",
+      );
+
+      const call = await client.callTool({
+        name: "diagram_c4_drawio",
+        arguments: { model: MODEL },
+      });
+      assert.ok(!call.isError, JSON.stringify(call.content));
+      const saved = JSON.parse(firstText(call as ToolResult)) as {
+        path: string;
+        index: string;
+        nodes: number;
+        edges: number;
+      };
+      assert.match(saved.path, /01-payment-processing\.drawio$/);
+      assert.equal(saved.nodes, 3);
+      assert.equal(saved.edges, 1);
+      const xml = await readFile(saved.path, "utf8");
+      assert.match(xml, /<mxfile/);
+      assert.match(xml, /%c4Name%/);
+
+      const repeat = await client.callTool({
+        name: "diagram_c4_drawio",
+        arguments: { model: MODEL },
+      });
+      const repeated = JSON.parse(firstText(repeat as ToolResult)) as { path: string };
+      assert.equal(repeated.path, saved.path, "same title reuses the same NN-slug.drawio file");
+    } finally {
+      await Promise.all([server.close(), client.close()]);
+    }
+  });
+});
+
+test("diagram_c4_drawio rejects an invalid model without writing a file", async () => {
+  await withTempDir(async (dir) => {
+    const docsDir = join(dir, "docs");
+    const server = buildServer(testRuntime(docsDir));
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(clientTransport), client.connect(serverTransport)]);
+    try {
+      const call = await client.callTool({
+        name: "diagram_c4_drawio",
+        arguments: { model: { title: "Broken", kind: "C2", nodes: [{ id: "a" }], edges: [] } },
+      });
+      assert.equal((call as ToolResult).isError, true);
+      assert.deepEqual(await readdir(docsDir).catch(() => []), []);
+    } finally {
+      await Promise.all([server.close(), client.close()]);
+    }
+  });
+});

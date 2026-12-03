@@ -2,17 +2,19 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { buildArchDiagram, summarizeScan, type ArchView } from "./arch/diagram.js";
 import { scanArchitecture } from "./arch/scan.js";
 import { CONFIG_TEMPLATE, loadConfig, resolveDocsDir, type DiagramConfig } from "./config.js";
 import { DrawioClient } from "./drawio/client.js";
+import { renderC4Drawio } from "./drawio/c4ppr.js";
+import type { C4Model } from "./drawio/c4ppr-types.js";
 import { saveDiagram } from "./docs/repository.js";
 import { BrainClient } from "./brain/client.js";
 import { errorMessage, log } from "./log.js";
-import { startStdioServer } from "./mcp/server.js";
+import { c4ModelSchema, startStdioServer } from "./mcp/server.js";
 import { startHttpServer } from "./http/server.js";
 import { renderMermaid } from "./mermaid/render.js";
 import { lintMermaid } from "./mermaid/lint.js";
@@ -195,6 +197,46 @@ async function commandRender(args: CliArgs): Promise<number> {
   return 0;
 }
 
+async function commandC4(args: CliArgs): Promise<number> {
+  const input = flagString(args, "in") ?? args.positionals[0];
+  const out = flagString(args, "out");
+  if (!input || !out) {
+    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--title <title>]");
+    return 2;
+  }
+  const inPath = resolve(input);
+  let raw: string;
+  try {
+    raw = await readFile(inPath, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    console.error(code === "ENOENT" ? `Model file not found: ${inPath}` : `Cannot read ${inPath}: ${errorMessage(error)}`);
+    return 2;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    console.error(`${inPath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
+  }
+  const parsedModel = c4ModelSchema.safeParse(parsed);
+  if (!parsedModel.success) {
+    const problems = parsedModel.error.issues
+      .map((issue) => `  - ${issue.path.map(String).join(".") || "model"}: ${issue.message}`)
+      .join("\n");
+    console.error(`${inPath} is not a valid C4 model:\n${problems}`);
+    return 2;
+  }
+  const title = flagString(args, "title");
+  const model: C4Model = title ? { ...parsedModel.data, title } : parsedModel.data;
+  const outPath = resolve(out);
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, renderC4Drawio(model), "utf8");
+  console.log(JSON.stringify({ path: outPath, title: model.title, nodes: model.nodes.length, edges: model.edges.length }, null, 2));
+  return 0;
+}
+
 async function commandScan(args: CliArgs): Promise<number> {
   const config = await loadConfig({ cwd: process.cwd() });
   const root = resolve(args.positionals[0] ?? ".");
@@ -343,6 +385,8 @@ function usage(): string {
     "  lv24-diagram doctor [--strict]       check node, chromium, draw.io, database, brain",
     "  lv24-diagram render <file.mmd>       lint and render to SVG/PNG",
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
+    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--title <title>]",
+    "                                       render a JSON C4 model to a C4-PPR .drawio file",
     "  lv24-diagram brain                   print the curated project context",
     "  lv24-diagram drawio [status|start]   check or start the shared draw.io HTTP server",
     "  lv24-diagram init [--force]          write diagram.config.json",
@@ -364,6 +408,8 @@ async function main(): Promise<number> {
       return commandRender(args);
     case "scan":
       return commandScan(args);
+    case "c4":
+      return commandC4(args);
     case "brain":
       return commandBrain(args);
     case "drawio":

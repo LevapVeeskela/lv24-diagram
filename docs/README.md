@@ -25,7 +25,9 @@ Entry point for the repository's documentation. The product front door is the
 
 Diagram sources and exports live in `docs/architecture/NN-*.mmd`, `.svg`, `.png`. Regenerate them
 with `lv24-diagram` (or the repo's `node dist/src/cli.js render <file> --saved "<title>"`) instead of
-editing generated files.
+editing generated files. Architecture diagrams get separate lint budgets (`lint.architecture` in
+`diagram.config.json`: 80 nodes / depth 6 by default, optional `Легенда` requirement). C4-PPR draw.io: the `c4` CLI command and the `diagram_c4_drawio` MCP tool
+render a JSON C4 model into a corporate C4-PPR `.drawio` file (spec: [plans/2026-12-03-c4-ppr-spec.md](plans/2026-12-03-c4-ppr-spec.md)).
 
 ## Project documents
 
