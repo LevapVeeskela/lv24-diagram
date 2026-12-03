@@ -18,6 +18,7 @@
 // Model contracts live in c4ppr-types.ts (shared with the CLI/MCP entry
 // points); re-exported here so emitter consumers keep a single import surface.
 import { placeEdgeLabel, routeOrthogonal, segmentHitsRect, type Point, type Rect } from "./orthogonal.js";
+import { measureLayout, type LayoutMetrics } from "./layout-metrics.js";
 import type { C4Document, C4Edge, C4Model, C4Node, Lifecycle } from "./c4ppr-types.js";
 
 export type { C4Edge, C4Model, C4Node, Lifecycle };
@@ -256,8 +257,24 @@ const MIN_LANE_HEIGHT = 320;
 const LEGEND_WIDTH = 200;
 const LEGEND_ROW = 28;
 
-export function emitC4Drawio(model: C4PprModel): string {
-  const plan = planLayout(model);
+interface LayoutVariant {
+  name: string;
+  groupColumns?: number;
+  nodeColumns?: number;
+  order?: "degree" | "flow";
+  gap?: number;
+  crossingPenalty?: number;
+}
+export interface C4LayoutCandidate {
+  xml: string;
+  variant: string;
+  metrics: LayoutMetrics;
+  reviewLabels: number;
+}
+const BASE_VARIANT: LayoutVariant = {name:"baseline"};
+
+function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandidate {
+  const plan = planLayout(model,variant);
   const lines: string[] = [];
   lines.push('<mxfile host="lv24-diagram">');
   lines.push(`  <diagram id="c4-ppr" name="${esc(model.title)}">`);
@@ -269,13 +286,52 @@ export function emitC4Drawio(model: C4PprModel): string {
   lines.push('        <mxCell id="1" parent="0" />');
   emitLanes(plan, lines);
   emitNodes(model, plan, lines);
-  emitEdges(model, plan, lines);
+  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
   lines.push("  </diagram>");
   lines.push("</mxfile>");
-  return lines.join("\n");
+  const xml=lines.join("\n");
+  const reviewLabels=(xml.match(/ c4LabelPlacement="review"/g)??[]).length;
+  return {xml,variant:variant.name,metrics,reviewLabels};
+}
+
+/** Deterministic candidate search; baseline is always considered. Explicit adaptive/columns
+ * retain a single layout. A budget bounds CPU cost, not quality claims. */
+export function buildC4Candidates(model:C4PprModel): { candidates:C4LayoutCandidate[]; attempted:number; rejected:number } {
+  validateModel(model);
+  const groups=new Set(model.nodes.map(n=>n.lane).filter(Boolean)).size;
+  const variants:LayoutVariant[]=[BASE_VARIANT];
+  if(model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
+    variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
+      {name:"crossing-aware",crossingPenalty:100},
+      {name:"degree-crossing-aware",order:"degree",crossingPenalty:100},
+      {name:"flow-crossing-aware",order:"flow",crossingPenalty:100},
+      {name:"flow-wide",order:"flow",nodeColumns:2,groupColumns:Math.min(3,Math.max(1,groups))},
+      {name:"compact",gap:130,order:"flow"},
+      {name:"wide-gutters",gap:260,order:"degree",crossingPenalty:100},
+      {name:"vertical",groupColumns:1,order:"flow"},
+      {name:"degree-narrow",nodeColumns:1,order:"degree"},
+      {name:"wide",gap:260,nodeColumns:3,order:"flow"});
+  }
+  const automatic=model.nodes.length<=30&&model.edges.length<=60?8:model.nodes.length<=80&&model.edges.length<=120?3:1;
+  const budget=Math.min(variants.length,model.layoutBudget??automatic);
+  const candidates:C4LayoutCandidate[]=[];
+  const failures:unknown[]=[];
+  for(const v of variants.slice(0,budget)){
+    try { candidates.push(emitCandidate(model,v)); } catch(error) {
+      if(!(error instanceof C4PprError))throw error;
+      failures.push(error);
+    }
+  }
+  if(!candidates.length)throw failures[0]??new C4PprError("no layout candidates");
+  candidates.sort((a,b)=>a.reviewLabels-b.reviewLabels || Number(a.metrics.sharedLength>8)-Number(b.metrics.sharedLength>8) || a.metrics.score-b.metrics.score);
+  return {candidates,attempted:budget,rejected:failures.length};
+}
+
+export function emitC4Drawio(model: C4PprModel): string {
+  return buildC4Candidates(model).candidates[0]!.xml;
 }
 
 /** Spec name (docs/plans §P1) used by the CLI/MCP entry points. */
@@ -296,14 +352,20 @@ export function c4Pages(model: C4Model | C4Document): C4Model[] {
 export function renderC4Document(model: C4Model | C4Document): string {
   if (!("pages" in model)) return emitC4Drawio(model);
   if (!model.pages.length || model.pages.length > 12) throw new C4PprError("document requires 1–12 pages");
-  const pages = model.pages.map((page,index) => {
-    const xml = emitC4Drawio(page);
+  return combineC4Pages(model.pages.map(emitC4Drawio),true);
+}
+
+export function combineC4Pages(xmlPages:readonly string[],multi:boolean):string {
+  if(!xmlPages.length||xmlPages.length>12)throw new C4PprError("document requires 1–12 pages");
+  if(!multi)return xmlPages[0]!;
+  const pages=xmlPages.map((xml,index)=>{
     return xml.slice(xml.indexOf("\n")+1,xml.lastIndexOf("\n")).replace('id="c4-ppr"', `id="c4-ppr-${index+1}"`);
   });
   return '<mxfile host="lv24-diagram">\n' + pages.join("\n") + '\n</mxfile>';
 }
 
 interface LaneCell {
+  parent?: string;
   id: string;
   name: string;
   x: number;
@@ -328,15 +390,26 @@ interface Plan {
   pageHeight: number;
 }
 
-function planLayout(model: C4PprModel): Plan {
+function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
   validateModel(model);
   // Explicit lanes win; otherwise derive from node.lane in first-appearance order
   // so that a plain C4Model (no `lanes`) still renders bounded subsystem columns.
   const laneNames =
     model.lanes ??
-    [...new Set(model.nodes.map((node) => node.lane).filter((lane): lane is string => Boolean(lane)))];
+    [...new Set([...model.nodes.map((node) => node.lane).filter((lane): lane is string => Boolean(lane)),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent])])];
   const adaptive = model.layout !== "columns";
   const titleHeight = 80;
+  const gap=variant.gap??LANE_GAP;
+  // Degree and flow rankings are stable under ties; never reorder relationship IDs.
+  const degree=new Map(model.nodes.map(n=>[n.id,0]));
+  const outgoing=new Map(model.nodes.map(n=>[n.id,0]));
+  const incoming=new Map(model.nodes.map(n=>[n.id,0]));
+  for(const e of model.edges){
+    degree.set(e.from,(degree.get(e.from)??0)+1);degree.set(e.to,(degree.get(e.to)??0)+1);
+    outgoing.set(e.from,(outgoing.get(e.from)??0)+1);incoming.set(e.to,(incoming.get(e.to)??0)+1);
+  }
+  const orderNodes=(input:C4PprNode[])=>variant.order?[...input].sort((a,b)=>variant.order==="degree"?
+    degree.get(b.id)!-degree.get(a.id)!:(outgoing.get(b.id)!-incoming.get(b.id)!)-(outgoing.get(a.id)!-incoming.get(a.id)!)):input;
   const layoutGroups = laneNames.length ? laneNames : [];
   let nextX = MARGIN;
   const lanes: LaneCell[] = [];
@@ -344,8 +417,8 @@ function planLayout(model: C4PprModel): Plan {
   let maxNodeBottom = TOP_PAD;
 
   layoutGroups.forEach((laneName, laneIndex) => {
-    const inLane = model.nodes.filter((node) => node.lane === laneName);
-    const columns = adaptive ? Math.min(3, Math.max(1, Math.ceil(Math.sqrt(inLane.length / 2)))) : 1;
+    const inLane = orderNodes(model.nodes.filter((node) => node.lane === laneName));
+    const columns = adaptive ? Math.min(Math.max(1,inLane.length),variant.nodeColumns??Math.min(3, Math.max(1, Math.ceil(Math.sqrt(inLane.length / 2))))) : 1;
     const width = LANE_WIDTH + (columns - 1) * 360;
     const rows = Math.ceil(inLane.length / columns);
     for (const [row, node] of inLane.entries()) {
@@ -366,16 +439,16 @@ function planLayout(model: C4PprModel): Plan {
     lanes.push({
       id: `lane_${laneIndex}`,
       name: laneName,
-      x: adaptive ? nextX : laneIndex * (LANE_WIDTH + LANE_GAP),
+      x: adaptive ? nextX : laneIndex * (LANE_WIDTH + gap),
       y: 0,
       w: width,
       h: Math.max(MIN_LANE_HEIGHT, titleHeight + rows * ROW_STEP + MARGIN),
     });
-    nextX += width + LANE_GAP;
+    nextX += width + gap;
   });
 
-  const rootNodes = model.nodes.filter(node => node.lane === undefined || laneNames.length === 0);
-  const rootColumns = adaptive ? Math.max(1, Math.ceil(Math.sqrt(rootNodes.length))) : 1;
+  const rootNodes = orderNodes(model.nodes.filter(node => node.lane === undefined || laneNames.length === 0));
+  const rootColumns = adaptive ? Math.min(Math.max(1,rootNodes.length),variant.nodeColumns??Math.max(1, Math.ceil(Math.sqrt(rootNodes.length)))) : 1;
   const rootX = laneNames.length ? nextX : MARGIN;
   for (const [row, node] of rootNodes.entries()) {
     const element = C4PPR_STYLES.elements[node.kind];
@@ -384,15 +457,54 @@ function planLayout(model: C4PprModel): Plan {
     maxNodeBottom = Math.max(maxNodeBottom, y + element.h);
   }
 
-  if (adaptive && lanes.length > 2) {
-    const groupColumns = Math.ceil(Math.sqrt(lanes.length));
+  if(model.laneParents?.length){
+    const parentMap=new Map(model.laneParents.map(p=>[p.lane,p.parent]));
+    const byName=new Map(lanes.map(l=>[l.name,l]));
+    for(const lane of lanes){
+      const parent=parentMap.get(lane.name);
+      if(parent)lane.parent=byName.get(parent)!.id;
+    }
+    const roots=lanes.filter(l=>!l.parent);
+    // Descendant coordinates are absolute for routing, converted to parent-relative
+    // coordinates only at serialization. Parent shapes are not routing obstacles.
+    const direct=new Map(lanes.map(l=>[l.id,nodes.filter(n=>n.parent===l.id)]));
+    const children=(l:LaneCell)=>lanes.filter(c=>c.parent===l.id);
+    const size=(lane:LaneCell)=>{
+      const kids=children(lane);
+      for(const child of kids)size(child);
+      if(!kids.length)return;
+      const childColumns=adaptive?Math.min(kids.length,2):1;
+      const directBottom=Math.max(titleHeight,...(direct.get(lane.id)??[]).map(n=>n.y+C4PPR_STYLES.elements[n.node.kind].h+MARGIN));
+      const widths=Array.from({length:childColumns},(_,col)=>Math.max(...kids.filter((_,i)=>i%childColumns===col).map(l=>l.w)));
+      const heights=Array.from({length:Math.ceil(kids.length/childColumns)},(_,row)=>Math.max(...kids.slice(row*childColumns,(row+1)*childColumns).map(l=>l.h)));
+      kids.forEach((k,i)=>{
+        k.x=MARGIN+widths.slice(0,i%childColumns).reduce((a,b)=>a+b+gap,0);
+        k.y=directBottom+gap+heights.slice(0,Math.floor(i/childColumns)).reduce((a,b)=>a+b+gap,0);
+      });
+      lane.w=Math.max(lane.w,Math.max(...kids.map(k=>k.x+k.w))+MARGIN);
+      lane.h=Math.max(lane.h,Math.max(...kids.map(k=>k.y+k.h))+MARGIN);
+    };
+    roots.forEach(size);
+    const columns=adaptive?Math.min(roots.length,variant.groupColumns??Math.ceil(Math.sqrt(roots.length))):roots.length;
+    const widths=Array.from({length:columns},(_,col)=>Math.max(...roots.filter((_,i)=>i%columns===col).map(l=>l.w)));
+    const heights=Array.from({length:Math.ceil(roots.length/columns)},(_,row)=>Math.max(...roots.slice(row*columns,(row+1)*columns).map(l=>l.h)));
+    const place=(lane:LaneCell,x:number,y:number)=>{
+      lane.x=x;lane.y=y;
+      children(lane).forEach(k=>place(k,x+k.x,y+k.y));
+    };
+    roots.forEach((lane,i)=>place(lane,MARGIN+widths.slice(0,i%columns).reduce((a,b)=>a+b+gap,0),
+      MARGIN+heights.slice(0,Math.floor(i/columns)).reduce((a,b)=>a+b+gap,0)));
+    const shift=Math.max(...roots.map(l=>l.x+l.w))+gap-rootX;
+    for(const cell of nodes)if(cell.parent==="1")cell.x+=shift;
+  } else if (adaptive && (lanes.length > 2 || (lanes.length>1&&variant.groupColumns!==undefined))) {
+    const groupColumns = Math.min(lanes.length,variant.groupColumns??Math.ceil(Math.sqrt(lanes.length)));
     const colWidths = Array.from({length: groupColumns}, (_, col) => Math.max(...lanes.filter((_,i)=>i%groupColumns===col).map(l=>l.w)));
     const rowHeights = Array.from({length: Math.ceil(lanes.length/groupColumns)}, (_, row) => Math.max(...lanes.slice(row*groupColumns,(row+1)*groupColumns).map(l=>l.h)));
     lanes.forEach((lane,i)=>{
-      lane.x=MARGIN+colWidths.slice(0,i%groupColumns).reduce((a,b)=>a+b+LANE_GAP,0);
-      lane.y=MARGIN+rowHeights.slice(0,Math.floor(i/groupColumns)).reduce((a,b)=>a+b+LANE_GAP,0);
+      lane.x=MARGIN+colWidths.slice(0,i%groupColumns).reduce((a,b)=>a+b+gap,0);
+      lane.y=MARGIN+rowHeights.slice(0,Math.floor(i/groupColumns)).reduce((a,b)=>a+b+gap,0);
     });
-    nextX = MARGIN + colWidths.reduce((a,b)=>a+b+LANE_GAP,0);
+    nextX = MARGIN + colWidths.reduce((a,b)=>a+b+gap,0);
     const shift = nextX-rootX;
     if(rootNodes.length) for(const cell of nodes) if(cell.parent==="1") cell.x+=shift;
   }
@@ -425,6 +537,7 @@ function validateModel(model: C4PprModel): void {
   if (!Array.isArray(model.nodes) || !Array.isArray(model.edges)) {
     throw new C4PprError("model.nodes and model.edges must be arrays");
   }
+  if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>12))throw new C4PprError("layoutBudget must be 1–12");
   const ids = new Set<string>();
   for (const node of model.nodes) {
     if (typeof node.id !== "string" || node.id === "") {
@@ -464,6 +577,25 @@ function validateModel(model: C4PprModel): void {
       }
     }
   }
+  if(model.laneParents!==undefined){
+    if(!Array.isArray(model.laneParents))throw new C4PprError("laneParents must be an array");
+    const allowed=model.lanes?new Set(model.lanes):undefined;
+    const parents=new Map<string,string>();
+    for(const p of model.laneParents){
+      if(!p||typeof p.lane!=="string"||!p.lane.trim()||typeof p.parent!=="string"||!p.parent.trim())throw new C4PprError("invalid boundary hierarchy");
+      if(allowed&&(!allowed.has(p.lane)||!allowed.has(p.parent)))throw new C4PprError("hierarchy references undeclared lane");
+      if(parents.has(p.lane))throw new C4PprError("boundary has multiple parents");
+      parents.set(p.lane,p.parent);
+    }
+    for(const lane of parents.keys()){
+      const seen=new Set<string>();let cur:string|undefined=lane;
+      while(cur){
+        if(seen.has(cur))throw new C4PprError("boundary hierarchy cycle");
+        seen.add(cur);if(seen.size>6)throw new C4PprError("boundary depth exceeds six");
+        cur=parents.get(cur);
+      }
+    }
+  }
   for (const [index, edge] of model.edges.entries()) {
     if (edge.access && (!Array.isArray(edge.access.modes) || !edge.access.modes.length ||
       edge.access.modes.some(mode => !["R", "W", "proposal", "ask", "deny", "EXEC", "unknown"].includes(mode)) ||
@@ -491,12 +623,15 @@ function isLifecycle(value: unknown): value is Lifecycle {
 }
 
 function emitLanes(plan: Plan, lines: string[]): void {
-  for (const lane of plan.lanes) {
+  const byId=new Map(plan.lanes.map(l=>[l.id,l]));
+  const depth=(l:LaneCell):number=>l.parent?1+depth(byId.get(l.parent)!):0;
+  for (const lane of [...plan.lanes].sort((a,b)=>depth(a)-depth(b))) {
+    const parent=lane.parent?byId.get(lane.parent):undefined;
     lines.push(
-      `        <mxCell id="${lane.id}" value="${esc(lane.name)}" style="html=1;whiteSpace=wrap;container=1;collapsible=0;fillColor=none;verticalAlign=top;fontSize=14;fontStyle=1;" vertex="1" parent="1">`,
+      `        <mxCell id="${lane.id}" value="${esc(lane.name)}" style="html=1;whiteSpace=wrap;container=1;collapsible=0;fillColor=none;verticalAlign=top;fontSize=14;fontStyle=1;" vertex="1" parent="${lane.parent??"1"}">`,
     );
     lines.push(
-      `          <mxGeometry x="${lane.x}" y="${lane.y}" width="${lane.w}" height="${lane.h}" as="geometry" />`,
+      `          <mxGeometry x="${lane.x-(parent?.x??0)}" y="${lane.y-(parent?.y??0)}" width="${lane.w}" height="${lane.h}" as="geometry" />`,
     );
     lines.push("        </mxCell>");
   }
@@ -534,7 +669,7 @@ function emitNodes(model: C4PprModel, plan: Plan, lines: string[]): void {
   }
 }
 
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[]): void {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number): LayoutMetrics {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=C4PPR_STYLES.elements[cell.node.kind];
@@ -559,7 +694,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[]): void {
   }
   const routes = model.edges.map((edge,index) => {
     const source=rectangles.get(edge.from)!, target=rectangles.get(edge.to)!;
-    const route=routeOrthogonal(source,target,obstacles,used);
+    const route=routeOrthogonal(source,target,obstacles,used,crossingPenalty);
     if(!route) throw new C4PprError(`cannot route edge #${index} without crossing a node`);
     const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
       {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];
@@ -617,6 +752,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[]): void {
     lines.push("          </mxCell>");
     lines.push("        </object>");
   }
+  return measureLayout(used,[...rectangles.values()],pageBounds);
 }
 
 function nodeAttrValue(node: C4PprNode, attr: string): string {

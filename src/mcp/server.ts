@@ -12,8 +12,9 @@ import {
   resolveDocsDir,
 } from "../config.js";
 import { DrawioClient } from "../drawio/client.js";
-import { c4Pages, renderC4Document, renderC4Drawio, summarizeC4Quality } from "../drawio/c4ppr.js";
-import { renderDrawioPng, type DrawioRenderedPng } from "../drawio/render.js";
+import { c4Pages } from "../drawio/c4ppr.js";
+import { prepareC4Document } from "../drawio/c4-export.js";
+import { buildRelationshipMatrix } from "../drawio/access-matrix.js";
 import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
   readManifest,
@@ -85,11 +86,13 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   kind: z.enum(["C2", "DD", "ACL", "FLOW"]),
   detail: z.enum(["compact", "full"]).optional(),
   quality: z.enum(["strict", "review"]).optional(),
-  layout: z.enum(["columns", "adaptive"]).optional(),
+  layout: z.enum(["columns", "adaptive", "optimized"]).optional(),
+  layoutBudget: z.number().int().min(1).max(12).optional(),
   state: z.enum(["AS-IS", "TO-BE", "unknown"]).optional(),
   nodes: z.array(c4NodeSchema),
   edges: z.array(c4EdgeSchema),
   lanes: z.array(z.string().min(1)).optional().describe("Subsystem/boundary names left-to-right; derived from nodes when omitted"),
+  laneParents: z.array(z.object({lane:z.string().min(1),parent:z.string().min(1)})).optional(),
 });
 
 export const c4DocumentSchema: z.ZodType<C4Model | C4Document> = z.union([
@@ -339,24 +342,19 @@ export function buildServer(runtime: Runtime): McpServer {
           "C4 model/document: C2, DD, ACL or FLOW pages. Adaptive layout and strict geometry by default; compact details and explicit access evidence supported",
         ),
         render: z.boolean().optional().describe("Also export NN-slug.drawio.png via the headless draw.io viewer (requires Chromium)"),
+        includeMatrix: z.boolean().optional().describe("Return relationship rows, permissions and evidence from the same model"),
       },
     },
-    async ({ model, render }) => {
+    async ({ model, render, includeMatrix }) => {
       try {
-        const xml = renderC4Document(model);
-        const pages = c4Pages(model);
-        const saved = await saveDrawioDiagram({ dir: runtime.docsDir, title: model.title, drawio: xml });
-        const exports: (DrawioRenderedPng & {path:string;title:string})[] = [];
-        if (render) {
-          for (const [i,page] of pages.entries()) {
-            const suffix = i === 0 ? "" : `.page-${i+1}`;
-            const pngPath = join(runtime.docsDir, `${saved.index}-${saved.slug}.drawio${suffix}.png`);
-            const rendered = await renderDrawioPng(renderC4Drawio(page), pngPath,{expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review"}});
-            exports.push({path:pngPath, ...rendered, title:page.title});
-          }
-          // Primary PNG remains compatible with the existing manifest.
-          await saveDrawioDiagram({ dir: runtime.docsDir, title: model.title, drawio: xml, png: true });
-        }
+        const pages=c4Pages(model);
+        const prepared=await prepareC4Document(model,Boolean(render));
+        const saved=await saveDrawioDiagram({dir:runtime.docsDir,title:model.title,drawio:prepared.xml,
+          ...(render?{pngPages:prepared.pages.map(p=>p.png!)}:{})});
+        const exports=render?prepared.pages.map((p,i)=>({
+          path:join(runtime.docsDir,`${saved.index}-${saved.slug}.drawio${i===0?"":`.page-${i+1}`}.png`),
+          ...p.render!,title:p.title
+        })):[];
         return ok({
           path: saved.path,
           index: saved.index,
@@ -364,7 +362,8 @@ export function buildServer(runtime: Runtime): McpServer {
           nodes: pages.reduce((n,p)=>n+p.nodes.length,0),
           edges: pages.reduce((n,p)=>n+p.edges.length,0),
           pages: pages.length,
-          quality: {...summarizeC4Quality(xml), renderedGeometryVerified:exports.length===pages.length&&exports.every(p=>p.geometry?.verified===true), renderedAudits:exports.map(p=>({title:p.title,...p.geometry}))},
+          quality: prepared.quality,
+          ...(includeMatrix?{relationships:buildRelationshipMatrix(model)}:{}),
           ...(exports[0] ? { png: exports[0].path, width: exports[0].width, height: exports[0].height, pngPages: exports } : {}),
         });
       } catch (error) {

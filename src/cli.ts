@@ -10,9 +10,11 @@ import { scanArchitecture } from "./arch/scan.js";
 import { CONFIG_TEMPLATE, loadConfig, resolveDocsDir, type DiagramConfig } from "./config.js";
 import { ConfluenceUploadError, uploadConfluenceAttachment } from "./confluence/upload.js";
 import { DrawioClient } from "./drawio/client.js";
-import { c4Pages, renderC4Document, renderC4Drawio, summarizeC4Quality } from "./drawio/c4ppr.js";
+import { c4Pages } from "./drawio/c4ppr.js";
+import { prepareC4Document } from "./drawio/c4-export.js";
+import { relationshipMatrixCsv } from "./drawio/access-matrix.js";
 import type { C4Document, C4Model } from "./drawio/c4ppr-types.js";
-import { chromiumAvailable, renderDrawioPng } from "./drawio/render.js";
+import { chromiumAvailable } from "./drawio/render.js";
 import { saveDiagram } from "./docs/repository.js";
 import { BrainClient } from "./brain/client.js";
 import { errorMessage, log } from "./log.js";
@@ -203,7 +205,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   const input = flagString(args, "in") ?? args.positionals[0];
   const out = flagString(args, "out");
   if (!input || !out) {
-    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--title <title>]");
+    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--matrix <file.csv>] [--title <title>]");
     return 2;
   }
   const inPath = resolve(input);
@@ -235,37 +237,50 @@ async function commandC4(args: CliArgs): Promise<number> {
   const model: C4Model | C4Document = title ? { ...parsedModel.data, title } : parsedModel.data;
   const pages = c4Pages(model);
   const outPath = resolve(out);
-  await mkdir(dirname(outPath), { recursive: true });
-  const xml = renderC4Document(model);
-  await writeFile(outPath, xml, "utf8");
-  const report: Record<string, unknown> = { path: outPath, title: model.title, nodes: pages.reduce((n,p)=>n+p.nodes.length,0), edges: pages.reduce((n,p)=>n+p.edges.length,0), pages: pages.length, quality: summarizeC4Quality(xml) };
   const pngFlag = flagString(args, "png");
-  if (pngFlag) {
-    const pngPath = resolve(pngFlag);
-    if (!chromiumAvailable()) {
-      console.error(`Chromium is not installed for Playwright (run \`lv24-diagram doctor\`); the .drawio file was saved to ${outPath}`);
-      return 3;
-    }
-    try {
-      await mkdir(dirname(pngPath), { recursive: true });
-      const exports = [];
-      for (const [i,page] of pages.entries()) {
-        const ext=extname(pngPath);
+  const matrixFlag=flagString(args,"matrix");
+  const outputPaths=[outPath,...(matrixFlag?[resolve(matrixFlag)]:[])];
+  if(pngFlag){
+    const path=resolve(pngFlag),ext=extname(path);
+    for(let i=0;i<pages.length;i++)outputPaths.push(i===0?path:path.slice(0,path.length-ext.length)+`.page-${i+1}`+ext);
+  }
+  const canonical=(p:string)=>process.platform==="win32"?p.toLowerCase():p;
+  if(new Set(outputPaths.map(canonical)).size!==outputPaths.length||outputPaths.some(p=>canonical(p)===canonical(inPath))){
+    console.error("C4 output paths must be distinct and must not overwrite the input model");return 2;
+  }
+  if(pngFlag&&!chromiumAvailable()){
+    console.error("Chromium is not installed for Playwright; no output written");
+    return 3;
+  }
+  const report:Record<string,unknown>={path:outPath,title:model.title,nodes:pages.reduce((n,p)=>n+p.nodes.length,0),edges:pages.reduce((n,p)=>n+p.edges.length,0),pages:pages.length};
+  try {
+    const prepared=await prepareC4Document(model,Boolean(pngFlag));
+    await mkdir(dirname(outPath),{recursive:true});
+    await writeFile(outPath,prepared.xml,"utf8");
+    report.quality=prepared.quality;
+    if(pngFlag){
+      const pngPath=resolve(pngFlag),ext=extname(pngPath);
+      await mkdir(dirname(pngPath),{recursive:true});
+      const exports=[];
+      for(const [i,page] of prepared.pages.entries()){
         const path=i===0?pngPath:pngPath.slice(0,pngPath.length-ext.length)+`.page-${i+1}`+ext;
-        const rendered=await renderDrawioPng(renderC4Drawio(page),path,{expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review"}});
-        exports.push({path,...rendered,title:page.title});
+        await writeFile(path,page.png!);
+        exports.push({path,title:page.title,...page.render});
       }
-      report.png = pngPath;
-      report.width = exports[0]?.width;
-      report.height = exports[0]?.height;
-      report.pngPages = exports;
-      report.quality={...summarizeC4Quality(xml),
-        renderedGeometryVerified:exports.every(p=>p.geometry?.verified===true),
-        renderedAudits:exports.map(p=>({title:p.title,...p.geometry}))};
-    } catch (error) {
-      console.error(`PNG render failed: ${errorMessage(error)}; the .drawio file was saved to ${outPath}`);
-      return 3;
+      report.png=pngPath;
+      report.width=exports[0]?.width;
+      report.height=exports[0]?.height;
+      report.pngPages=exports;
     }
+    if(matrixFlag){
+      const matrixPath=resolve(matrixFlag);
+      await mkdir(dirname(matrixPath),{recursive:true});
+      await writeFile(matrixPath,relationshipMatrixCsv(model),"utf8");
+      report.matrix=matrixPath;
+    }
+  }catch(error){
+    console.error(`C4 export failed: ${errorMessage(error)}`);
+    return pngFlag?3:2;
   }
   console.log(JSON.stringify(report, null, 2));
   return 0;
@@ -458,7 +473,7 @@ function usage(): string {
     "  lv24-diagram doctor [--strict]       check node, chromium, draw.io, database, brain",
     "  lv24-diagram render <file.mmd>       lint and render to SVG/PNG",
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
-    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--title <title>]",
+    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--matrix <file.csv>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
     "  lv24-diagram confluence-upload --page <id> --base-url <url> --file <path> [--user <login>]",
     "                                       attach a file to a Confluence page (external write; human-run)",

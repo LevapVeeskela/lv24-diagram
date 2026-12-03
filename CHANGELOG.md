@@ -179,3 +179,9 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Default to adaptive placement and strict obstacle-aware routing, including explicit column layouts.
 - Add compact views, stable relationship refs, FLOW pages and pre-render/actual viewer geometry audits.
 - Audit rendered node/text/label intersections, missing cells and overlapping route segments before strict PNG export.
+
+- Add bounded layout candidate search and actual-render selection, including baseline comparison and route metrics.
+- Add nested boundary hierarchy, containment audit and unrelated boundary overlap checks.
+- Stage XML and PNG before publication; report estimated and actual geometry separately.
+- Generate relationship/ACL matrices from the source model via CLI and MCP, retaining unknowns.
+- Add reproducible 100/250/500-node sparse-chain generation benchmark.

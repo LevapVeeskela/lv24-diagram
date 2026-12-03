@@ -1,4 +1,5 @@
 import { overlapArea, segmentHitsRect, type Point, type Rect } from "./orthogonal.js";
+import { measureLayout, type LayoutMetrics } from "./layout-metrics.js";
 
 export interface RenderedCell {
   id: string;
@@ -6,6 +7,7 @@ export interface RenderedCell {
   labelExpected?: boolean;
   box?: Rect;
   text?: Rect;
+  parent?: string;
   source?: string;
   target?: string;
   points?: Point[];
@@ -23,7 +25,10 @@ export interface RenderedGeometryAudit {
   nodeTextOverflow: string[];
   nodeNode: string[];
   sharedSegments: string[];
+  boundaryContainment: string[];
+  boundaryOverlap: string[];
   verified: boolean;
+  metrics: LayoutMetrics;
 }
 const EPS = 2;
 const inset = (r: Rect): Rect => ({x:r.x+EPS,y:r.y+EPS,w:Math.max(0,r.w-2*EPS),h:Math.max(0,r.h-2*EPS)});
@@ -37,13 +42,35 @@ function sharedLength(a:Point,b:Point,c:Point,d:Point):number {
 export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedGeometryAudit {
   const nodes=cells.filter(c=>c.kind==="node"), edges=cells.filter(c=>c.kind==="edge");
   const headings=cells.filter(c=>c.kind==="heading"||c.kind==="caption");
-  const result:RenderedGeometryAudit={stage:"viewer-cell-states",nodes:nodes.length,edges:edges.length,edgeLabels:edges.filter(e=>e.text).length,
-    missingGeometry:[],edgeNode:[],edgeText:[],labelNode:[],labelLabel:[],nodeTextOverflow:[],nodeNode:[],sharedSegments:[],verified:false};
+  const boxes=nodes.flatMap(n=>n.box?[n.box]:[]);
+  const paths=edges.flatMap(e=>e.points?[e.points]:[]);
+  const extents=[...cells.flatMap(c=>[c.box,c.text].filter((b):b is Rect=>Boolean(b)).flatMap(b=>[{x:b.x,y:b.y},{x:b.x+b.w,y:b.y+b.h}])),...paths.flat()];
+  const minX=Math.min(0,...extents.map(p=>p.x)),minY=Math.min(0,...extents.map(p=>p.y));
+  const bounds={x:minX,y:minY,w:Math.max(1,...extents.map(p=>p.x))-minX,h:Math.max(1,...extents.map(p=>p.y))-minY};
+  const result:RenderedGeometryAudit={metrics:measureLayout(paths,boxes,bounds),stage:"viewer-cell-states",nodes:nodes.length,edges:edges.length,edgeLabels:edges.filter(e=>e.text).length,
+    missingGeometry:[],edgeNode:[],edgeText:[],labelNode:[],labelLabel:[],nodeTextOverflow:[],nodeNode:[],sharedSegments:[],boundaryContainment:[],boundaryOverlap:[],verified:false};
   for(const n of nodes) {
     if(!n.box||!n.text) {result.missingGeometry.push(n.id);continue;}
     if(n.text.x<n.box.x-EPS || n.text.y<n.box.y-EPS || n.text.x+n.text.w>n.box.x+n.box.w+EPS || n.text.y+n.text.h>n.box.y+n.box.h+EPS) result.nodeTextOverflow.push(n.id);
   }
   for(const h of headings) if(!h.text) result.missingGeometry.push(h.id);
+  const boundaries=headings.filter(h=>h.kind==="heading");
+  const byId=new Map(boundaries.map(b=>[b.id,b]));
+  for(const cell of [...nodes,...boundaries]){
+    if(!cell.parent||cell.parent==="1")continue;
+    const parent=byId.get(cell.parent);
+    const b=cell.box,p=parent?.box;
+    if(!b||!p||b.x<p.x-EPS||b.y<p.y-EPS||b.x+b.w>p.x+p.w+EPS||b.y+b.h>p.y+p.h+EPS)result.boundaryContainment.push(cell.id);
+  }
+  const ancestor=(a:RenderedCell,b:RenderedCell)=>{
+    let cur=b.parent;const seen=new Set<string>();
+    while(cur&&!seen.has(cur)){if(cur===a.id)return true;seen.add(cur);cur=byId.get(cur)?.parent;}
+    return false;
+  };
+  for(let i=0;i<boundaries.length;i++)for(let j=i+1;j<boundaries.length;j++){
+    const a=boundaries[i]!,b=boundaries[j]!;
+    if(a.box&&b.box&&!ancestor(a,b)&&!ancestor(b,a)&&overlap(a.box,b.box))result.boundaryOverlap.push(a.id+":"+b.id);
+  }
   for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
     const a=nodes[i]!,b=nodes[j]!;
     if(a.box&&b.box&&overlap(a.box,b.box))result.nodeNode.push(a.id+":"+b.id);
@@ -68,6 +95,6 @@ export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedG
     if(a.text&&b.text&&overlap(a.text,b.text))result.labelLabel.push(a.id+":"+b.id);
     if(a.points&&b.points&&a.points.slice(1).some((p,k)=>b.points!.slice(1).some((q,l)=>sharedLength(a.points![k]!,p,b.points![l]!,q)>8)))result.sharedSegments.push(a.id+":"+b.id);
   }
-  result.verified=nodes.length>0 && [result.missingGeometry,result.edgeNode,result.edgeText,result.labelNode,result.labelLabel,result.nodeTextOverflow,result.nodeNode,result.sharedSegments].every(a=>a.length===0);
+  result.verified=nodes.length>0 && [result.missingGeometry,result.edgeNode,result.edgeText,result.labelNode,result.labelLabel,result.nodeTextOverflow,result.nodeNode,result.sharedSegments,result.boundaryContainment,result.boundaryOverlap].every(a=>a.length===0);
   return result;
 }

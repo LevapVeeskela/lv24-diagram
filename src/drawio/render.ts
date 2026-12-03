@@ -407,8 +407,9 @@ const RENDERED_CELLS = String.raw`(() => {
   const viewer = (window.__lv24Viewers || []).find(v=>v.graph);
   if (!viewer) throw new Error("draw.io viewer graph not available");
   const graph=viewer.graph, model=graph.getModel(), view=graph.getView();
+  const scale=view.scale||1;
   const rect = r => r && [r.x,r.y,r.width,r.height].every(Number.isFinite)
-    ? {x:r.x,y:r.y,w:r.width,h:r.height} : undefined;
+    ? {x:r.x/scale,y:r.y/scale,w:r.width/scale,h:r.height/scale} : undefined;
   return Object.values(model.cells).flatMap(cell=>{
     const state=view.getState(cell);
     if(!state) return [];
@@ -418,9 +419,9 @@ const RENDERED_CELLS = String.raw`(() => {
     const caption=model.isVertex(cell)&&!node&&!heading&&Boolean(state.text);
     if(!edge&&!node&&!heading&&!caption)return [];
     return [{id,kind:edge?"edge":node?"node":heading?"heading":"caption",
-      ...(node?{box:rect(state)}:{}),
+      ...(node||heading?{box:rect(state),parent:cell.parent?.id}:{}),
       ...(state.text && state.text.boundingBox?{text:rect(state.text.boundingBox)}:{}),
       ...(edge?{labelExpected:object?Boolean(val.getAttribute("label")):Boolean(val),source:cell.source?.id,target:cell.target?.id,
-        points:(state.absolutePoints||[]).filter(Boolean).map(p=>({x:p.x,y:p.y}))}:{})}];
+        points:(state.absolutePoints||[]).filter(Boolean).map(p=>({x:p.x/scale,y:p.y/scale}))}:{})}];
   });
 })()`;

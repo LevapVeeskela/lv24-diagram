@@ -232,3 +232,33 @@ test("CLI and MCP accept multi-view C2/DD/ACL documents", async () => {
     } finally { await Promise.all([server.close(),client.close()]); }
   });
 });
+
+test("CLI exports a matrix from the same model and rejects colliding output paths",async()=>{
+ await withTempDir(async dir=>{
+   const input=join(dir,"model.json"),output=join(dir,"architecture.drawio"),matrix=join(dir,"relationships.csv");
+   await writeFile(input,JSON.stringify(MODEL),"utf8");
+   const run=await runCli(["c4","--in",input,"--out",output,"--matrix",matrix]);
+   assert.equal(run.code,0,run.stderr);
+   assert.equal(JSON.parse(run.stdout).matrix,matrix);
+   const csv=await readFile(matrix,"utf8");
+   assert.match(csv,/submits payment/);
+   const collision=await runCli(["c4","--in",input,"--out",output,"--matrix",output]);
+   assert.equal(collision.code,2);
+   assert.match(await readFile(output,"utf8"),/<mxfile/);
+ });
+});
+test("MCP optionally returns a relationship matrix with unknown access preserved",async()=>{
+ await withTempDir(async dir=>{
+   const server=buildServer(testRuntime(dir));
+   const [ct,st]=InMemoryTransport.createLinkedPair();
+   const client=new Client({name:"matrix-test",version:"1.0.0"});
+   await Promise.all([server.connect(st),client.connect(ct)]);
+   try{
+     const result=await client.callTool({name:"diagram_c4_drawio",arguments:{model:MODEL,includeMatrix:true}});
+     assert.ok(!result.isError,JSON.stringify(result.content));
+     const report=JSON.parse(firstText(result as ToolResult));
+     assert.equal(report.relationships.length,1);
+     assert.equal(report.relationships[0].access,"unknown");
+   }finally{await Promise.all([server.close(),client.close()]);}
+ });
+});

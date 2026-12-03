@@ -103,8 +103,12 @@ export interface C4Model {
    * the root canvas. Derived from node values when omitted.
    */
   lanes?: readonly string[];
+  /** Optional hierarchy between named boundaries (max depth six). */
+  laneParents?: readonly { lane: string; parent: string }[];
   /** Adaptive grouping by default; columns changes placement, never routing safety. */
-  layout?: "columns" | "adaptive";
+  layout?: "columns" | "adaptive" | "optimized";
+  /** Maximum candidate evaluations, default bounded by graph size. */
+  layoutBudget?: number;
   /** Explicit scope of the view (not inferred from its title). */
   state?: "AS-IS" | "TO-BE" | "unknown";
 }

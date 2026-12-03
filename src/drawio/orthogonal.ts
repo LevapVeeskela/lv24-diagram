@@ -8,7 +8,17 @@ const length = (a: Point, b: Point) => Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
 export function segmentHitsRect(a: Point, b: Point, r: Rect): boolean {
   if (a.x === b.x) return a.x > r.x && a.x < r.x+r.w && Math.max(a.y,b.y)>r.y && Math.min(a.y,b.y)<r.y+r.h;
   if (a.y === b.y) return a.y > r.y && a.y < r.y+r.h && Math.max(a.x,b.x)>r.x && Math.min(a.x,b.x)<r.x+r.w;
-  return true;
+  // Slab test for viewer-generated non-orthogonal segments. Touching the
+  // boundary alone is allowed; intersection with open interior is not.
+  let lo=0,hi=1;
+  for(const [p,q,min,max] of [[a.x,b.x,r.x,r.x+r.w],[a.y,b.y,r.y,r.y+r.h]]){
+    const delta=q!-p!;
+    if(delta===0){if(p!<=min!||p!>=max!)return false;continue;}
+    const t1=(min!-p!)/delta,t2=(max!-p!)/delta;
+    lo=Math.max(lo,Math.min(t1,t2));hi=Math.min(hi,Math.max(t1,t2));
+    if(lo>=hi)return false;
+  }
+  return hi>lo;
 }
 function compact(points: Point[]): Point[] {
   const out: Point[] = [];
@@ -31,7 +41,7 @@ function ports(r: Rect) {
   }));
 }
 /** Routes use a rectangular visibility grid and A*; no segment may penetrate any node. */
-export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = []): RoutedEdge | undefined {
+export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = [], crossingPenalty=0): RoutedEdge | undefined {
   const padded = obstacles.map(r=>({x:r.x-PAD,y:r.y-PAD,w:r.w+2*PAD,h:r.h+2*PAD}));
   const validPorts = (rect: Rect) => ports(rect).filter(p =>
     obstacles.every((r,i)=>r===rect || (!segmentHitsRect(p.point,p.outer,r) &&
@@ -44,12 +54,27 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
   const width=xs.length, point=(i:number):Point=>({x:xs[i%width]!,y:ys[Math.floor(i/width)]!});
   const index=(p:Point)=>ys.indexOf(p.y)*width+xs.indexOf(p.x);
   const targets=new Map(tp.map(p=>[index(p.outer),p]));
-  const occupied=(a:Point,b:Point)=>used.reduce((n,path)=>n+path.slice(1).filter((q,i)=>{
-    const p=path[i]!;
-    if(a.x===b.x&&p.x===q.x&&a.x===p.x) return Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y))>Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y));
-    if(a.y===b.y&&p.y===q.y&&a.y===p.y) return Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))>Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x));
-    return false;
-  }).length,0);
+  type Interval=readonly [number,number];
+  const horizontal=new Map<number,Interval[]>(),vertical=new Map<number,Interval[]>();
+  const add=(map:Map<number,Interval[]>,key:number,a:number,b:number)=>{
+    const intervals=map.get(key)??[];intervals.push([Math.min(a,b),Math.max(a,b)]);map.set(key,intervals);
+  };
+  for(const path of used)for(let i=1;i<path.length;i++){
+    const a=path[i-1]!,b=path[i]!;
+    if(a.x===b.x)add(vertical,a.x,a.y,b.y);
+    else if(a.y===b.y)add(horizontal,a.y,a.x,b.x);
+  }
+  const occupied=(a:Point,b:Point)=>{
+    const v=a.x===b.x,intervals=(v?vertical:horizontal).get(v?a.x:a.y)??[];
+    const lo=Math.min(v?a.y:a.x,v?b.y:b.x),hi=Math.max(v?a.y:a.x,v?b.y:b.x);
+    return intervals.filter(([p,q])=>Math.min(q,hi)>Math.max(p,lo)).length;
+  };
+  // Charge crossing at entry to a perpendicular occupied segment. Ignore
+  // common endpoints; a repeated edge remains separately penalized.
+  const crossings=(a:Point,b:Point)=>{
+    const v=a.x===b.x;
+    return ((v?horizontal:vertical).get(v?b.y:b.x)??[]).filter(([p,q])=>p<(v?b.x:b.y)&&(v?b.x:b.y)<q).length;
+  };
   type State={i:number;dir:number;g:number;f:number;start:number;prev?:State};
   const heap:State[]=[];
   const push=(s:State)=>{let i=heap.push(s)-1;while(i){const p=(i-1)>>1;if(heap[p]!.f<=s.f)break;heap[i]=heap[p]!;i=p;}heap[i]=s;};
@@ -78,7 +103,7 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
       const x=col+dx,y=row+dy;if(x<0||y<0||x>=width||y>=ys.length)continue;
       const i=y*width+x,b=point(i),dir=dx?0:1;
       if(padded.some(r=>segmentHitsRect(a,b,r)))continue;
-      const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500;
+      const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500+crossings(a,b)*crossingPenalty;
       offer({i,dir,g,f:g+heuristic(b),start:s.start,prev:s});
     }
   }

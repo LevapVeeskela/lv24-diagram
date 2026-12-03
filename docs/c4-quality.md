@@ -45,3 +45,20 @@ node dist/src/cli.js c4 --in model.json --out architecture.drawio --png architec
 ```
 
 Inspect the returned quality report for every rendered page. A strict render failure must remain a failure, not be relabeled as success. Review the resulting PNGs at intended display size. Confirm the architecture model and policy with the owner, and retain source and exports outside public repositories when they contain private details.
+
+## Layout search, nested boundaries and relationship export
+
+The default layout search compares a bounded set of deterministic candidates: original placement, degree/flow ordering, crossing-aware routes, and different column/gutter arrangements. Use `layout: "adaptive"` or `"columns"` to retain a single strategy, or `layoutBudget: 1..12` to bound the search. Automatic budgets are 8 candidates for small models, 3 for medium models, and 1 for larger models. Source-only generation ranks estimated geometry; it does not assert visual acceptance.
+
+PNG generation evaluates at most three distinct shortlisted layouts per page, retaining the baseline when feasible. It stages the selected XML and matching raster before writing outputs. Strict mode rejects candidates with rendered geometry violations; review mode explicitly reports unresolved issues. The score combines length, bends, proper crossings, shared segments, area and aspect-ratio penalty. It is a heuristic, not a proof of optimal readability. The report identifies the selected variant, attempts, rejected candidates, baseline scores, actual scores and audit findings.
+
+Use `laneParents: [{ "lane": "Application", "parent": "Network" }]` for nested editable containers. Each child has one parent; cycles, unknown explicitly declared lanes and depth beyond six are rejected. The renderer audits actual containment and unrelated boundary overlaps.
+
+```powershell
+node dist/src/cli.js c4 --in model.json --out architecture.drawio --png architecture.png --matrix relationships.csv
+node scripts/benchmark-c4.mjs
+```
+
+The matrix includes one row per relationship per page, preserving references, protocols, access modes, restrictions, and evidence. Missing access and evidence are `unknown`. The CSV has a UTF-8 BOM and semicolon separators, with formula-like cells escaped. MCP `diagram_c4_drawio` also supports `includeMatrix: true` for JSON rows.
+
+The synthetic benchmark uses sparse chains, 100/250/500 nodes, one layout candidate and a 15-second per-case timeout. It tests source generation, not rendering or human readability. Dense graphs and large raster exports require separate validation. Private reference diagrams and benchmark models must remain outside the public repository.
