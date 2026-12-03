@@ -351,14 +351,15 @@ async function commandC4Diff(args:CliArgs):Promise<number>{
 
 async function commandC4Split(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out"),model=flagString(args,"model");
-  if(!input||!out){console.error("usage: c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N] [--model <volume.json>]");return 2;}
+  if(!input||!out){console.error("usage: c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N] [--overview] [--model <volume.json>]");return 2;}
   try{
     distinctPaths([input],[out,...(model?[model]:[])]);
-    const result=splitC4(await selectC4Page(input,flagString(args,"page")),{maxNodes:Number(flagString(args,"max-nodes")??20),maxEdges:Number(flagString(args,"max-edges")??30)});
+    const result=splitC4(await selectC4Page(input,flagString(args,"page")),{maxNodes:Number(flagString(args,"max-nodes")??20),maxEdges:Number(flagString(args,"max-edges")??30),includeOverview:flagBoolean(args,"overview")});
     await writeJson(out,result);
     if(model){
-      if(result.documents.length!==1){console.error("multiple volumes; select documents from the report");return 2;}
-      await writeJson(model,result.documents[0]);
+      const docs=result.indexedDocuments??result.documents;
+      if(docs.length!==1){console.error("multiple volumes; select documents from the report");return 2;}
+      await writeJson(model,docs[0]);
     }
     console.log(JSON.stringify({report:resolve(out),pages:result.coverage.pages,volumes:result.coverage.volumes,nodes:result.coverage.nodes,edges:result.coverage.edges}));return 0;
   }catch(error){console.error("C4 split failed: "+errorMessage(error));return 2;}

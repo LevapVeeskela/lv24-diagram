@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { emitExternalCandidate, buildC4Candidates, c4Pages, combineC4Pages, summarizeC4Quality, type C4LayoutCandidate } from "./c4ppr.js";
+import { validateDocumentLinks, emitExternalCandidate, buildC4Candidates, c4Pages, combineC4Pages, summarizeC4Quality, type C4LayoutCandidate } from "./c4ppr.js";
 import { elkPlacement } from "./elk-placement.js";
 import type { C4Document, C4Model } from "./c4ppr-types.js";
 import { renderDrawioPng, type DrawioRenderedPng } from "./render.js";
@@ -24,6 +24,7 @@ interface PreparedPage {
 /** Stage all pages before the caller writes final files. The same chosen XML is
  * exported and rendered; a failed candidate cannot overwrite existing artifacts. */
 export async function prepareC4Document(model:C4Model|C4Document, withPng:boolean,withSvg=false) {
+  validateDocumentLinks(model);
   const withRender=withPng||withSvg;
   const pages:PreparedPage[]=[];
   const dir=withRender?await mkdtemp(join(tmpdir(),"lv24-c4-")):undefined;

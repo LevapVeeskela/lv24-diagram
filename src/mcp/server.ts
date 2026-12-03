@@ -61,6 +61,7 @@ const c4NodeSchema: z.ZodType<C4Node> = z.object({
   specifications: z.string().optional().describe("DD only: c4Specifications"),
   lane: z.string().optional().describe("Owning subsystem/boundary name"),
   num: z.string().optional().describe("Element number badge (PRD.C.x.y style)"),
+  pageLink: z.number().int().min(1).max(12).optional(),
   lifecycle: z.enum(["existing", "new", "changed", "removed"]).optional(),
   evidence: z.enum(["observed", "proposed", "unknown"]).optional(),
 });
@@ -88,6 +89,7 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   title: z.string().min(1).describe("Diagram title; becomes the NN-slug.drawio file name"),
   kind: z.enum(["C2", "DD", "ACL", "FLOW"]),
   detail: z.enum(["compact", "full"]).optional(),
+  nodeSizing: z.enum(["catalog", "adaptive"]).optional(),
   quality: z.enum(["strict", "review"]).optional(),
   layout: z.enum(["columns", "adaptive", "optimized"]).optional(),
   layoutBudget: z.number().int().min(1).max(12).optional(),
@@ -392,9 +394,9 @@ export function buildServer(runtime: Runtime): McpServer {
   server.registerTool("diagram_c4_split",{
     title:"Partition a large C4 view",
     description:"Partition relationships exactly once, retain endpoint context and ACL, return bounded pages and coverage inventory. No file writes.",
-    inputSchema:{model:c4ModelSchema,maxNodes:z.number().int().min(2).max(100).optional(),maxEdges:z.number().int().min(1).max(200).optional()}
-  },async({model,maxNodes,maxEdges})=>{
-    try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{})}));}catch(error){return fail(error);}
+    inputSchema:{model:c4ModelSchema,maxNodes:z.number().int().min(2).max(100).optional(),maxEdges:z.number().int().min(1).max(200).optional(),includeOverview:z.boolean().optional()}
+  },async({model,maxNodes,maxEdges,includeOverview})=>{
+    try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{}),...(includeOverview!==undefined?{includeOverview}:{})}));}catch(error){return fail(error);}
   });
 
   server.registerTool("diagram_c4_diff",{

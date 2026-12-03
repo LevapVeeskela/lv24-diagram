@@ -69,6 +69,8 @@ export interface C4Node {
   lane?: string;
   /** Optional element number badge (corporate notation: PRD.C.x.y style). */
   num?: string;
+  /** Internal Draw.io page navigation, one-based within the same document. */
+  pageLink?: number;
 }
 
 export interface C4Edge {
@@ -93,6 +95,8 @@ export interface C4Model {
   kind: "C2" | "DD" | "ACL" | "FLOW";
   /** Compact presentation preserves full data in object attributes. */
   detail?: "compact" | "full";
+  /** Expand catalog dimensions for long visible text without reducing font size. */
+  nodeSizing?: "catalog" | "adaptive";
   /** Strict by default; review permits a visibly flagged estimated crowded label. */
   quality?: "strict" | "review";
   nodes: C4Node[];

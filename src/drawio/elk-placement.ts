@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import type { C4Model } from "./c4ppr-types.js";
-import { C4PPR_STYLES, validateModel } from "./c4ppr.js";
+import { nodeDimensions, validateModel } from "./c4ppr.js";
 import type { Rect } from "./orthogonal.js";
 import type { ElkNode } from "elkjs/lib/elk-api.js";
 
@@ -33,7 +33,7 @@ export async function elkPlacement(model:C4Model,direction:ElkDirection,timeoutM
     }
   }
   for(const n of model.nodes){
-    const s=C4PPR_STYLES.elements[n.kind];
+    const s=nodeDimensions(model,n);
     (n.lane?groups.get(n.lane)!:root).children!.push({id:ids.get(n.id)!,width:s.w,height:s.h});
   }
   root.edges=model.edges.map((e,i)=>({id:"e"+i,sources:[ids.get(e.from)!],targets:[ids.get(e.to)!]}));

@@ -152,7 +152,12 @@ export function importC4Drawio(xml:string){
         }):[];
         if(matches.length===1){n.num=matches[0]!.attrs.value;captionIds.add(matches[0]!.id);warn("inferred","legacy number badge from exact geometry",c.id);}
       }
-      checkMetadata(c,["c4Name","c4Kind",...Object.keys(textFields)]);
+      if(c.attrs.link){
+        const prefix="data:page/id,";
+        const target=c.attrs.link.startsWith(prefix)?pages.findIndex(p=>p.attrs.id===c.attrs.link!.slice(prefix.length)):-1;
+        if(target>=0)n.pageLink=target+1;else warn("loss","unsupported or unresolved page link; retained in inventory",c.id);
+      }
+      checkMetadata(c,["c4Name","c4Kind","link",...Object.keys(textFields)]);
       nodes.push(n);
     }
     const nodeIds=new Set(nodes.map(n=>n.id));
@@ -183,7 +188,7 @@ export function importC4Drawio(xml:string){
     }
     if(!nodes.length)warn("loss","no recognized C4 nodes");
     const allGrouped=nodes.every(n=>n.lane!==undefined);
-    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(detail?{detail}:{}),nodes,edges,
+    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(detail?{detail}:{}),nodes,edges,
       ...(allGrouped&&bounds.size?{lanes:[...bounds.values()]}:{}),...(laneParents.length?{laneParents}:{})};
     // Empty boundaries in mixed root/group models may not be representable in
     // the existing lane contract. Report that fact instead of claiming fidelity.

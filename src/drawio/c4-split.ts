@@ -1,8 +1,8 @@
 import { validateModel } from "./c4ppr.js";
 import type { C4Document,C4Model } from "./c4ppr-types.js";
 
-interface Part { ids:Set<string>; edgeIndices:number[] }
-export interface SplitOptions { maxNodes?:number; maxEdges?:number }
+import { optimizePartitions, type Part } from "./partition-search.js";
+export interface SplitOptions { maxNodes?:number; maxEdges?:number; includeOverview?:boolean }
 
 /** Partition relationships exactly once, duplicating endpoint context only as
  * needed. Coverage indexes use original source positions, not guessed refs. */
@@ -11,9 +11,9 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
   const maxNodes=options.maxNodes??20,maxEdges=options.maxEdges??30;
   if(!Number.isInteger(maxNodes)||maxNodes<2||maxNodes>100||!Number.isInteger(maxEdges)||maxEdges<1||maxEdges>200)
     throw new Error("split budgets: maxNodes 2–100; maxEdges 1–200");
+  if(model.nodes.some(n=>n.pageLink!==undefined))throw new Error("split of linked pages requires removing or remapping existing page links");
   if(!model.nodes.length)throw new Error("cannot split an empty architecture");
   if(model.nodes.length>5000||model.edges.length>20000)throw new Error("split input exceeds 5000 nodes / 20000 edges");
-  const parts:Part[]=[];
   const nodes=new Map(model.nodes.map(n=>[n.id,n]));
   const lanes=[...new Set([...(model.lanes??[]),...model.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(model.laneParents??[]).flatMap(p=>[p.lane,p.parent])])];
   const laneOrder=new Map(lanes.map((name,i)=>[name,i]));
@@ -24,15 +24,10 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
     const x=model.edges[a]!,y=model.edges[b]!;
     return order(x.from)-order(y.from)||Number(group(x.from)!==group(x.to))-Number(group(y.from)!==group(y.to))||order(x.to)-order(y.to)||a-b;
   });
+  const search=optimizePartitions(model.edges,indices,maxNodes,maxEdges);
+  const parts=search.parts;
   let current:Part={ids:new Set(),edgeIndices:[]};
   const flush=()=>{if(current.ids.size){parts.push(current);current={ids:new Set(),edgeIndices:[]};}};
-  for(const index of indices){
-    const e=model.edges[index]!,ends=new Set([e.from,e.to]);
-    const additional=[...ends].filter(id=>!current.ids.has(id)).length;
-    if(current.edgeIndices.length>=maxEdges||current.ids.size+additional>maxNodes)flush();
-    ends.forEach(id=>current.ids.add(id));current.edgeIndices.push(index);
-  }
-  flush();
   const covered=new Set(parts.flatMap(p=>[...p.ids]));
   for(const n of model.nodes)if(!covered.has(n.id)){
     if(current.ids.size>=maxNodes)flush();
@@ -64,7 +59,20 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
   if(primary.size!==model.nodes.length||edgePage.size!==model.edges.length)throw new Error("split coverage mismatch");
   const documents:C4Document[]=[];
   for(let i=0;i<views.length;i+=12)documents.push({title:model.title+" — volume "+(Math.floor(i/12)+1),pages:views.slice(i,i+12)});
-  return {documents,coverage:{nodes:model.nodes.length,edges:model.edges.length,pages:views.length,volumes:documents.length,
+  const navigation=views.map((view,i)=>({page:i+1,volume:Math.floor(i/12)+1,localPage:i%12+1,
+    title:view.title,nodeIds:view.nodes.map(n=>n.id),edgeIndices:[...parts[i]!.edgeIndices].sort((a,b)=>a-b)}));
+  // Overview pages are navigation artifacts, not deployed architecture nodes.
+  // Keep the original partition/coverage intact; indexed documents are optional.
+  const indexedDocuments:C4Document[]=[];
+  const indexedNavigation:{page:number;volume:number;localPage:number}[]=[];
+  if(options.includeOverview)for(let i=0;i<views.length;i+=11){
+    const slice=views.slice(i,i+11),volume=Math.floor(i/11)+1;
+    const overview:C4Model={title:"Navigation index — volume "+volume,kind:model.kind,detail:"compact",state:"unknown",
+      nodes:slice.map((v,j)=>({id:"nav_"+(i+j+1),kind:"info",name:"Detail page "+(i+j+1),summary:v.nodes.length+" nodes / "+v.edges.length+" links",pageLink:j+2})),edges:[]};
+    slice.forEach((_,j)=>indexedNavigation.push({page:i+j+1,volume,localPage:j+2}));
+    indexedDocuments.push({title:model.title+" — indexed volume "+volume,pages:[overview,...slice]});
+  }
+  return {documents,...(options.includeOverview?{indexedDocuments,indexedNavigation}:{}),optimization:{strategy:search.strategy,baseline:search.baseline,candidates:search.candidates},navigation,coverage:{nodes:model.nodes.length,edges:model.edges.length,pages:views.length,volumes:documents.length,
     nodeInstances:parts.reduce((n,p)=>n+p.ids.size,0),duplicatedNodeInstances:parts.reduce((n,p)=>n+p.ids.size,0)-model.nodes.length,
     originalBoundaries:lanes,originalHierarchy:model.laneParents??[],emptyOrUnusedBoundaries:lanes.filter(l=>!usedLanes.has(l)),
     nodePages:model.nodes.map(n=>({id:n.id,primary:primary.get(n.id),pages:parts.flatMap((p,i)=>p.ids.has(n.id)?[i+1]:[])})),

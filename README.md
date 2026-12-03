@@ -217,3 +217,5 @@ The optimizer ranks length, bends, crossings, shared segments, area and aspect r
 ### Hybrid layout, vector export and large models
 
 Use `layoutEngine: "hybrid"` to opt into bounded ELK placement candidates in CLI/MCP; native routing and strict quality checks remain mandatory. Export standalone vector SVG with `c4 --svg architecture.svg` or MCP `renderSvg: true`. `visual-diff` compares PNG baselines without resizing; `c4-split` / `diagram_c4_split` partition large models while reporting coverage and repeated context nodes. See [quality limits and examples](docs/c4-quality.md).
+
+Partition search now minimizes page count and repeated endpoints relative to its baseline. Use `c4-split --overview` / MCP `includeOverview: true` for optional indexed volumes with internal page links. Set `nodeSizing: "adaptive"` for bounded expansion of long labels, retaining the actual geometry gate. See [production roadmap](docs/production-roadmap.md) for release criteria and known gaps.

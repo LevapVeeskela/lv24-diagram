@@ -195,3 +195,7 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Export standalone SVG from the selected Draw.io viewer state via CLI/MCP.
 - Add budgeted graph decomposition with exact edge coverage and explicit context duplication inventory.
 - Add PNG visual-diff CLI, repeat-render regression tests, bounded PNG decoding, and dense split benchmark.
+
+- Optimize capacity-constrained partitioning against the legacy baseline; add optional indexed volumes with internal page links.
+- Add opt-in adaptive node dimensions shared by native and ELK placement; test multilingual labels in the actual renderer.
+- Add Windows/Linux CI, package inventory smoke, and production audit threshold; refresh cross-spawn lockfile to resolve the critical advisory.
