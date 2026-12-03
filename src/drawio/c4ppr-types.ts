@@ -144,7 +144,7 @@ export interface C4Model {
   /** Optional hierarchy between named boundaries (max depth six). */
   laneParents?: readonly { lane: string; parent: string }[];
   /** Adaptive grouping by default; columns changes placement, never routing safety. */
-  layout?: "columns" | "adaptive" | "optimized";
+  layout?: "columns" | "adaptive" | "optimized" | "corporate";
   /** Maximum candidate evaluations, default bounded by graph size. */
   layoutBudget?: number;
   /** Async CLI/MCP: optional ELK placement candidates, native routing/gates retained. */

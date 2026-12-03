@@ -110,7 +110,7 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   boundaryMetadata:z.array(z.object({lane:z.string().min(1),sourceId:z.string().min(1).optional(),name:z.string().optional(),type:z.string().optional(),instances:z.string().optional(),specifications:z.string().optional(),description:z.string().optional()})).optional(),
   rasterScale: z.enum(["fit","native"]).optional(),
   quality: z.enum(["strict", "review"]).optional(),
-  layout: z.enum(["columns", "adaptive", "optimized"]).optional(),
+  layout: z.enum(["columns", "adaptive", "optimized", "corporate"]).optional(),
   layoutBudget: z.number().int().min(1).max(12).optional(),
   layoutEngine: z.enum(["native","hybrid"]).optional(),
   state: z.enum(["AS-IS", "TO-BE", "unknown"]).optional(),
@@ -421,9 +421,9 @@ export function buildServer(runtime: Runtime): McpServer {
   server.registerTool("diagram_c4_views",{
     title:"Project or aggregate C4 topology",
     description:"Read-only filtered views (ACL, explicit flow, changes, unknown) or aggregate declared root boundaries. Returns source-index coverage; does not infer permissions.",
-    inputSchema:{model:c4ModelSchema,mode:z.enum(["overview",...viewFilters])}
-  },async({model,mode})=>{
-    try{return ok(mode==="overview"?overviewC4(model):filterC4(model,mode));}catch(error){return fail(error);}
+    inputSchema:{model:c4ModelSchema,mode:z.enum(["overview",...viewFilters]),depth:z.number().int().min(1).max(6).optional()}
+  },async({model,mode,depth})=>{
+    try{return ok(mode==="overview"?overviewC4(model,depth):filterC4(model,mode));}catch(error){return fail(error);}
   });
 
   server.registerTool("diagram_c4_diff",{

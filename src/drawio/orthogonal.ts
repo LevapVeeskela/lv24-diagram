@@ -1,4 +1,5 @@
 /** Deterministic, obstacle-aware orthogonal routing for diagram coordinates. */
+import { buildObstacleGrid } from "./obstacle-grid.js";
 export interface Point { x: number; y: number }
 export interface Rect extends Point { w: number; h: number; ports?: readonly Point[]; inward?: boolean }
 export interface RoutedEdge { points: Point[]; exit: Point; entry: Point; labelX: number }
@@ -53,6 +54,7 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
   const xs=[...new Set([...extra.flatMap(p=>[p.x-10,p.x+10]),...padded.flatMap(r=>[r.x,r.x+r.w]),...sp.map(p=>p.outer.x),...tp.map(p=>p.outer.x)])].sort((a,b)=>a-b);
   const ys=[...new Set([...extra.flatMap(p=>[p.y-10,p.y+10]),...padded.flatMap(r=>[r.y,r.y+r.h]),...sp.map(p=>p.outer.y),...tp.map(p=>p.outer.y)])].sort((a,b)=>a-b);
   if(xs.length*ys.length>250000)return undefined;
+  const blocked=buildObstacleGrid(xs,ys,padded);
   const width=xs.length, point=(i:number):Point=>({x:xs[i%width]!,y:ys[Math.floor(i/width)]!});
   const index=(p:Point)=>ys.indexOf(p.y)*width+xs.indexOf(p.x);
   const targets=new Map(tp.map(p=>[index(p.outer),p]));
@@ -100,13 +102,21 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
     for(const key of new Set([portKey(path[0]!),portKey(path[path.length-1]!)]))portUse.set(key,(portUse.get(key)??0)+240);
   }
   const portPenalty=(p:Point)=>portUse.get(portKey(p))??0;
-  const heuristic=(p:Point)=>Math.min(...tp.map(t=>length(p,t.outer)+portPenalty(t.point)));
+  const targetCosts=tp.map(t=>portPenalty(t.point));
+  const heuristicCache=new Float64Array(xs.length*ys.length).fill(-1);
+  const heuristic=(i:number)=>{
+    if(heuristicCache[i]!>=0)return heuristicCache[i]!;
+    const p=point(i);
+    let best=Infinity;
+    for(let j=0;j<tp.length;j++)best=Math.min(best,length(p,tp[j]!.outer)+targetCosts[j]!);
+    heuristicCache[i]=best;return best;
+  };
   const best=new Map<number,number>();
   const offer=(s:State)=>{const key=s.i*3+s.dir;if((best.get(key)??Infinity)<=s.g)return;best.set(key,s.g);push(s);};
   sp.forEach((p,start)=>{
     if(avoidShared&&occupied(p.point,p.outer))return;
     const g=portPenalty(p.point)+occupied(p.point,p.outer)*500;
-    offer({i:index(p.outer),dir:2,g,f:g+heuristic(p.outer),start});
+    offer({i:index(p.outer),dir:2,g,f:g+heuristic(index(p.outer)),start});
   });
   while(heap.length){
     const s=pop(); if(best.get(s.i*3+s.dir)!==s.g)continue;
@@ -122,9 +132,9 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
     for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]] as const){
       const x=col+dx,y=row+dy;if(x<0||y<0||x>=width||y>=ys.length)continue;
       const i=y*width+x,b=point(i),dir=dx?0:1;
-      if(padded.some(r=>segmentHitsRect(a,b,r))||(avoidShared&&occupied(a,b)))continue;
+      if((dx?blocked.horizontal[Math.min(s.i,i)]:blocked.vertical[Math.min(s.i,i)])||(avoidShared&&occupied(a,b)))continue;
       const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500+crossings(a,b)*crossingPenalty;
-      offer({i,dir,g,f:g+heuristic(b),start:s.start,prev:s});
+      offer({i,dir,g,f:g+heuristic(i),start:s.start,prev:s});
     }
   }
   return undefined;

@@ -220,3 +220,6 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 
 - Add explicit unresolved source relationship inventory, optional context-affinity packing, compact edge-free layout candidates and cached routing port occupancy.
 - Add opt-in SVG and semantic round-trip gates to actual render-driven refinement; subdivide rejected one-edge pages containing excess context.
+
+- Index obstacle-grid segments and cache routing heuristics; add experimental hierarchy-aware corporate placement.
+- Add overview depth and retain aggregate relationship identities in sourceId with shorter visible count labels.

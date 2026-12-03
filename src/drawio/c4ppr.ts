@@ -20,6 +20,7 @@
 import { placeEdgeLabel, routeOrthogonal, segmentHitsRect, type Point, type Rect } from "./orthogonal.js";
 import { contrastRatio } from "./render-quality.js";
 import type { ExternalPlacement } from "./elk-placement.js";
+import { hierarchyPlacement, type HierarchyOptions } from "./hierarchy-placement.js";
 import { orderBoundaries } from "./graph-order.js";
 import { measureLayout, type LayoutMetrics } from "./layout-metrics.js";
 import type { C4Document, C4Edge, C4Model, C4Node, Lifecycle } from "./c4ppr-types.js";
@@ -299,6 +300,7 @@ interface LayoutVariant {
   graphOrder?: boolean;
   routeOrder?: "reverse" | "longest";
   placement?: ExternalPlacement;
+  hierarchy?:HierarchyOptions;
 }
 export interface C4LayoutCandidate {
   xml: string;
@@ -313,12 +315,16 @@ export function emitExternalCandidate(model:C4PprModel,placement:ExternalPlaceme
   return emitCandidate(model,{name,placement,routeOrder:"longest"});
 }
 function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandidate {
+  if(variant.hierarchy){
+    const placement=hierarchyPlacement(model,variant.hierarchy,n=>nodeDimensions(model,n),(lane,width)=>boundaryCaptionHeight(model,lane,width));
+    variant={...variant,placement};
+  }
   const plan = planLayout(model,variant);
   const lines: string[] = [];
   lines.push('<mxfile host="lv24-diagram">');
   lines.push(`  <diagram id="c4-ppr" name="${esc(model.title)}">`);
   lines.push(
-    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}" c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}" c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}" c4DirectBoundaryEndpoints="${model.directBoundaryEndpoints?"1":"0"}">`,
+    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}"${model.layout==="corporate"?' c4Layout="corporate"':""} c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}" c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}" c4DirectBoundaryEndpoints="${model.directBoundaryEndpoints?"1":"0"}">`,
   );
   lines.push("      <root>");
   lines.push('        <mxCell id="0" />');
@@ -345,8 +351,16 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
 export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candidates:C4LayoutCandidate[]; attempted:number; rejected:number; failures:string[] } {
   validateModel(model);
   const groups=new Set(model.nodes.map(n=>n.lane).filter(Boolean)).size;
-  const variants:LayoutVariant[]=[BASE_VARIANT];
-  if(model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
+  const corporate=model.layout==="corporate";
+  const variants:LayoutVariant[]=corporate?[
+    {name:"corporate-balanced",hierarchy:{aspect:1.2,gap:100,order:"affinity"},routeOrder:"longest",crossingPenalty:120},
+    {name:"corporate-wide",hierarchy:{aspect:1.8,gap:100,order:"affinity"},routeOrder:"longest",crossingPenalty:150},
+    {name:"corporate-tall",hierarchy:{aspect:.75,gap:100,order:"affinity"},routeOrder:"longest",crossingPenalty:150},
+    {name:"corporate-source",hierarchy:{aspect:1.2,gap:100,order:"source"},routeOrder:"longest",crossingPenalty:100},
+    {name:"corporate-compact",hierarchy:{aspect:1.2,gap:68,order:"affinity"},routeOrder:"longest",crossingPenalty:100},
+    {name:"corporate-disjoint",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,avoidShared:true}
+  ]:[BASE_VARIANT];
+  if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
     variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
       {name:"crossing-aware",crossingPenalty:100},
       {name:"degree-crossing-aware",order:"degree",crossingPenalty:100},
@@ -358,12 +372,12 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
       {name:"disjoint",graphOrder:true,order:"flow",routeOrder:"longest",crossingPenalty:100,avoidShared:true},
       {name:"disjoint-wide",gap:260,graphOrder:true,routeOrder:"longest",crossingPenalty:100,avoidShared:true});
   }
-  if(model.layout!=="columns"&&model.layout!=="adaptive"&&!model.edges.length&&model.nodes.length>8){
+  if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&!model.edges.length&&model.nodes.length>8){
     variants.push({name:"compact-context-2",nodeColumns:2,groupColumns:2,childColumns:2,gap:100},
       {name:"compact-context-3",nodeColumns:3,groupColumns:3,childColumns:3,gap:100},
       {name:"compact-context-4",nodeColumns:4,groupColumns:4,childColumns:4,gap:100});
   }
-  const automatic=model.nodes.length<=30&&model.edges.length<=60?(model.edges.length>=18?12:8):model.nodes.length<=80&&model.edges.length<=120?3:1;
+  const automatic=corporate?Math.min(variants.length,model.nodes.length>80?3:6):model.nodes.length<=30&&model.edges.length<=60?(model.edges.length>=18?12:8):model.nodes.length<=80&&model.edges.length<=120?3:1;
   const budget=Math.min(variants.length,model.layoutBudget??automatic);
   const candidates:C4LayoutCandidate[]=[];
   const failures:unknown[]=[];
@@ -673,6 +687,7 @@ export function validateModel(model: C4PprModel): void {
   if (!Array.isArray(model.nodes) || !Array.isArray(model.edges)) {
     throw new C4PprError("model.nodes and model.edges must be arrays");
   }
+  if(model.layout!==undefined&&!["columns","adaptive","optimized","corporate"].includes(model.layout))throw new C4PprError("unknown layout profile");
   if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>12))throw new C4PprError("layoutBudget must be 1–12");
   const ids = new Set<string>();
   for (const node of model.nodes) {

@@ -402,12 +402,12 @@ async function commandC4Refine(args:CliArgs):Promise<number>{
 async function commandC4Views(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out"),mode=flagString(args,"mode"),model=flagString(args,"model");
   if(!input||!out||!mode||!(mode==="overview"||viewFilters.includes(mode as ViewFilter))){
-    console.error("usage: c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--page N] [--model view.json]");return 2;
+    console.error("usage: c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--depth N] [--page N] [--model view.json]");return 2;
   }
   try{
     distinctPaths([input],[out,...(model?[model]:[])]);
     const source=await selectC4Page(input,flagString(args,"page"));
-    const result=mode==="overview"?overviewC4(source):filterC4(source,mode as ViewFilter);
+    const result=mode==="overview"?overviewC4(source,Number(flagString(args,"depth")??1)):filterC4(source,mode as ViewFilter);
     await writeJson(out,result);
     if(model){
       if(!result.view){console.error("no renderable view; inspect report");return 2;}
@@ -649,7 +649,7 @@ function usage(): string {
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
     "  lv24-diagram c4-refine --in model.json --out report.json [--max-crossings N] [--max-checks N] [--pack-context] [--verify-svg] [--verify-round-trip]",
-    "  lv24-diagram c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--model view.json]",
+    "  lv24-diagram c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--depth N] [--model view.json]",
     "  lv24-diagram visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>]",
     "  lv24-diagram confluence-read --page ID --base-url HTTPS_URL --out FILE [--attachment EXACT_NAME] [--user LOGIN]",
     "  lv24-diagram confluence-upload --page <id> --base-url <url> --file <path> [--user <login>]",

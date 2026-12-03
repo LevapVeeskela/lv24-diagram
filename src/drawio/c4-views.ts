@@ -40,7 +40,8 @@ export function filterC4(model:C4Model,filter:ViewFilter){
 function stableId(prefix:string,value:unknown){return prefix+createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0,24);}
 /** Aggregate only explicitly declared topology. Internal relationships are in
  * inventory, not self-loops. Aggregate edges carry no inferred permissions. */
-export function overviewC4(model:C4Model){
+export function overviewC4(model:C4Model,depth=1){
+  if(!Number.isInteger(depth)||depth<1||depth>6)throw new Error("overview depth must be 1–6");
   validateModel(model);
   const parent=new Map((model.laneParents??[]).map(p=>[p.lane,p.parent]));
   const groups=new Map<string,{id:string;name:string;members:string[];internalEdgeIndices:number[]}>();
@@ -48,7 +49,11 @@ export function overviewC4(model:C4Model){
   for(const n of model.nodes){
     let lane=n.lane;
     if(model.lanes&&lane&&!model.lanes.includes(lane))lane=undefined;
-    while(lane&&parent.has(lane))lane=parent.get(lane);
+    if(lane){
+      const path=[lane];let p=parent.get(lane);
+      while(p){path.unshift(p);p=parent.get(p);}
+      lane=path[Math.min(depth,path.length)-1];
+    }
     const key=JSON.stringify(lane?["lane",lane]:["node",n.id]);
     const id=stableId("overview_",key);
     const group=groups.get(id)??{id,name:lane??n.name,members:[],internalEdgeIndices:[]};
@@ -68,8 +73,8 @@ export function overviewC4(model:C4Model){
   const view:C4Model|null=nodeCount>0&&nodeCount<=80&&edgeCount<=160?{
     title:model.title+" [aggregate topology; not ACL]",kind:"C2",state:model.state??"unknown",detail:"compact",nodeSizing:"adaptive",layoutEngine:"hybrid",
     nodes:inventory.groups.map(g=>({id:g.id,kind:"system",name:g.name,summary:g.members.length+" source node(s); "+g.internalEdgeIndices.length+" internal link(s)"})),
-    edges:inventory.links.map(l=>({from:l.from,to:l.to,ref:l.id,name:l.edgeIndices.length+" source link(s)"}))
+    edges:inventory.links.map(l=>({from:l.from,to:l.to,sourceId:l.id,name:l.edgeIndices.length+" links"}))
   }:null;
-  return {view,inventory,coverage:{nodes:model.nodes.length,edges:model.edges.length,groups:nodeCount,aggregateLinks:edgeCount},
+  return {view,inventory,depth,coverage:{nodes:model.nodes.length,edges:model.edges.length,groups:nodeCount,aggregateLinks:edgeCount},
     note:view?"Aggregate topology only. Original access, evidence and protocols remain in source model and indexed relationships; no permission inferred.":"No bounded overview candidate; inspect inventory or partition the source."};
 }
