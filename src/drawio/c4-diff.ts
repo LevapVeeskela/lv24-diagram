@@ -26,7 +26,8 @@ function edgeIdentity(e:C4Edge){
 }
 const life=(status:Change<object>["status"]):Lifecycle=>status==="added"?"new":status==="removed"?"removed":status==="changed"?"changed":"existing";
 function normalizeEdge(e:C4Edge):C4Edge{
-  return {...e,...(e.access?{access:{...e.access,modes:[...new Set(e.access.modes)].sort()}}:{})};
+  const {displayRef:_,...semantic}=e;
+  return {...semantic,...(e.access?{access:{...e.access,modes:[...new Set(e.access.modes)].sort()}}:{})};
 }
 function lanes(m:C4Model){
   return [...new Set([...(m.lanes??[]),...m.nodes.flatMap(n=>n.lane?[n.lane]:[]),...(m.laneParents??[]).flatMap(p=>[p.lane,p.parent]),...(m.boundaryMetadata??[]).map(m=>m.lane)])];

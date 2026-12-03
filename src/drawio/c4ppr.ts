@@ -338,7 +338,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   lines.push('<mxfile host="lv24-diagram">');
   lines.push(`  <diagram id="c4-ppr" name="${esc(model.title)}">`);
   lines.push(
-    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}"${model.layout==="corporate"?' c4Layout="corporate"':""} c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}" c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}" c4DirectBoundaryEndpoints="${model.directBoundaryEndpoints?"1":"0"}">`,
+    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}"${model.layout==="corporate"?' c4Layout="corporate"':""} c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}"${model.edgeLabels==="reference"?' c4EdgeLabels="reference"':""} c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}" c4DirectBoundaryEndpoints="${model.directBoundaryEndpoints?"1":"0"}">`,
   );
   lines.push("      <root>");
   lines.push('        <mxCell id="0" />');
@@ -725,6 +725,7 @@ export function validateModel(model: C4PprModel): void {
   if(model.layout!==undefined&&!["columns","adaptive","optimized","corporate"].includes(model.layout))throw new C4PprError("unknown layout profile");
   if(model.layoutBudget!==undefined&&(!Number.isInteger(model.layoutBudget)||model.layoutBudget<1||model.layoutBudget>22))throw new C4PprError("layoutBudget must be 1–22");
   const ids = new Set<string>();
+  const displayRefs=new Set<string>();
   for (const node of model.nodes) {
     if (typeof node.id !== "string" || node.id === "") {
       throw new C4PprError("every node needs a non-empty string id");
@@ -801,6 +802,11 @@ export function validateModel(model: C4PprModel): void {
     }
   }
   for (const [index, edge] of model.edges.entries()) {
+    if(model.edgeLabels==="reference"&&!edge.displayRef)throw new C4PprError("reference label mode requires displayRef on every edge");
+    if(edge.displayRef!==undefined){
+      if(!/^R[0-9A-F]{5,64}$/.test(edge.displayRef)||displayRefs.has(edge.displayRef))throw new C4PprError("invalid or duplicate displayRef");
+      displayRefs.add(edge.displayRef);
+    }
     if (edge.access && (!Array.isArray(edge.access.modes) || !edge.access.modes.length ||
       edge.access.modes.some(mode => !["R", "W", "proposal", "ask", "deny", "EXEC", "unknown"].includes(mode)) ||
       !["observed", "proposed", "unknown"].includes(edge.access.evidence))) {
@@ -967,6 +973,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
   const labelObstacles = protectLegend?[...obstacles]:[...obstacles,legend];
   const pageBounds = {x:0,y:0,w:plan.pageWidth,h:plan.pageHeight};
   const labelSize=(edge:C4Edge)=>{
+    if(model.edgeLabels==="reference")return {w:Math.max(32,edge.displayRef!.length*6.8+16),h:22};
     const access=edge.access,compact=model.detail==="compact",heading=edge.numbers!==undefined?edge.numbers:edge.name;
     const parts = [edge.name, [edge.technology,edge.format].filter(Boolean).join(": "), edge.route, edge.numbers,
       access ? access.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / ")+" · "+access.evidence : undefined, access?.restriction].filter((v):v is string=>Boolean(v));
@@ -1043,12 +1050,12 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
       `exitX=${exit.x};exitY=${exit.y};entryX=${entry.x};entryY=${entry.y};exitPerimeter=0;entryPerimeter=0;noEdgeStyle=1;labelBackgroundColor=#ffffff;`;
     const access = edge.access;
     const attrs = [...new Set([...EDGE_ATTRS[kind],...Object.keys(EDGE_ATTR_FIELD).filter(attr=>edgeAttrValue(edge,attr)!=="")])].map((attr) => ` ${attr}="${esc(edgeAttrValue(edge, attr))}"`).join("") +
-      (edge.ref ? ` c4Ref="${esc(edge.ref)}"` : "") + (edge.sourceId ? ` c4SourceId="${esc(edge.sourceId)}"` : "") +
+      (edge.displayRef ? ` c4DisplayRefId="${esc(edge.displayRef)}"` : "") + (edge.ref ? ` c4Ref="${esc(edge.ref)}"` : "") + (edge.sourceId ? ` c4SourceId="${esc(edge.sourceId)}"` : "") +
       (access ? ` c4Access="${esc(access.modes.map(mode => mode === "proposal" ? "W: proposal" : mode).join(" / "))}" c4Evidence="${esc(access.evidence)}" c4Restriction="${esc(access.restriction ?? "")}"` : "") +
       (edge.interaction ? ` c4Interaction="${esc(edge.interaction)}"` : "") + ` c4Lifecycle="${edge.lifecycle??"existing"}"`;
     const compact = model.detail === "compact";
     const heading = kind === "flow" ? edge.numbers : edge.name;
-    const label = (edge.ref ? "<b>%c4Ref%</b> " : "") + (compact ? (heading ? (kind === "flow" ? "<b>%c4Numbers%</b>" : "<b>%c4Name%</b>") : "") : edgeLabel(kind, edge)) +
+    const label = model.edgeLabels==="reference"?"<b>"+edge.displayRef+"</b>":(edge.ref ? "<b>%c4Ref%</b> " : "") + (compact ? (heading ? (kind === "flow" ? "<b>%c4Numbers%</b>" : "<b>%c4Name%</b>") : "") : edgeLabel(kind, edge)) +
       (access ? "<div><b>%c4Access%</b> · %c4Evidence%</div>" + (compact ? "" : "<div>%c4Restriction%</div>") : "");
     const size=labelSize(edge);
     const path=routes.get(index)?.path;

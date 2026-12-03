@@ -1,3 +1,4 @@
+import {relationshipRegistry} from "./relationship-registry.js";
 import { splitC4, type SplitOptions } from "./c4-split.js";
 import { chromiumAvailable } from "./render.js";
 import { prepareC4Document } from "./c4-export.js";
@@ -11,8 +12,10 @@ export interface RefineOptions extends Omit<SplitOptions,"includeOverview"> {
   maxChecks?:number;
   verifySvg?:boolean;
   verifyRoundTrip?:boolean;
+  trySingle?:boolean;
+  fallbackLayoutBudget?:number;
 }
-interface Pending {model:C4Model;indices:number[]}
+interface Pending {model:C4Model;indices:number[];single?:boolean}
 interface Checked extends Pending {
   status:"accepted"|"rejected"|"unchecked";
   crossings?:number;
@@ -26,11 +29,14 @@ export async function refineC4(source:C4Model,options:RefineOptions={}){
   const verifySvg=options.verifySvg??false,verifyRoundTrip=options.verifyRoundTrip??false;
   if(!Number.isInteger(maxCrossings)||maxCrossings<0||maxCrossings>200||!Number.isInteger(maxChecks)||maxChecks<1||maxChecks>200)
     throw new Error("refinement limits: maxCrossings 0-200; maxChecks 1-200");
+  if(options.fallbackLayoutBudget!==undefined&&(!Number.isInteger(options.fallbackLayoutBudget)||options.fallbackLayoutBudget<1||options.fallbackLayoutBudget>22))throw new Error("invalid fallback layout budget");
   const initial=splitC4(source,options);
   if(!chromiumAvailable())throw new Error("Chromium is required for actual render-driven refinement");
-  const pending:Pending[]=initial.documents.flatMap(d=>d.pages).map((model,i)=>({model:{...model,quality:"strict" as const},indices:initial.navigation[i]!.edgeIndices}));
+  const partitions:Pending[]=initial.documents.flatMap(d=>d.pages).map((model,i)=>({model:{...model,quality:"strict" as const,...(options.fallbackLayoutBudget!==undefined?{layoutBudget:options.fallbackLayoutBudget}:{})},indices:initial.navigation[i]!.edgeIndices}));
+  const pending:Pending[]=options.trySingle?[{model:{...source,quality:"strict"},indices:source.edges.map((_,i)=>i),single:true}]:[...partitions];
   const finished:Checked[]=[];
   let checks=0,subdivisions=0;
+  let singleAccepted:boolean|undefined;
   const attempts:{edges:number;nodes:number;crossings?:number;reason?:string;accepted:boolean}[]=[];
   while(pending.length){
     const item=pending.shift()!;
@@ -50,14 +56,17 @@ export async function refineC4(source:C4Model,options:RefineOptions={}){
           const nodes=new Map(round.nodes.map(n=>[n.id,n]));
           const sameLife=item.model.nodes.every(n=>n.lifecycle===undefined||nodes.get(n.id)?.lifecycle===n.lifecycle)&&
             item.model.edges.every((e,i)=>e.lifecycle===undefined||round.edges[i]?.lifecycle===e.lifecycle);
-          if(!valid||!sameLife)throw new Error("semantic round-trip verification failed");
+          const sameRefs=item.model.edges.every((e,i)=>e.displayRef===round.edges[i]?.displayRef);
+          if(!valid||!sameLife||!sameRefs)throw new Error("semantic round-trip verification failed");
         }
         attempts.push({edges:item.indices.length,nodes:item.model.nodes.length,crossings,accepted:true});
+        if(item.single)singleAccepted=true;
         finished.push({...item,status:"accepted",crossings,xml:result.xml});continue;
       }
       reason="rendered quality or crossing limit not met";
     }catch(error){reason=error instanceof Error?error.message:String(error);}
     attempts.push({edges:item.indices.length,nodes:item.model.nodes.length,...(crossings!==undefined?{crossings}:{}),reason,accepted:false});
+    if(item.single){singleAccepted=false;pending.unshift(...partitions);continue;}
     // Strictly decrease edge count, or node count for an edge-free page.
     if(item.model.edges.length>1||item.model.nodes.length>2){
       const split=splitC4(item.model,{maxNodes:item.model.edges.length>1?Math.max(2,item.model.nodes.length):Math.max(2,Math.ceil(item.model.nodes.length/2)),
@@ -79,7 +88,7 @@ export async function refineC4(source:C4Model,options:RefineOptions={}){
     if(group.every(p=>p.status==="accepted"&&p.xml))verifiedVolumes.push({volume,xml:combineC4Pages(group.map(p=>p.xml!),true,title)});
   }
   const complete=finished.every(p=>p.status==="accepted");
-  return {documents,verifiedVolumes,complete,checks,subdivisions,maxCrossings,maxChecks,verifySvg,verifyRoundTrip,attempts,
+  return {documents,verifiedVolumes,...(source.edgeLabels==="reference"?{registry:relationshipRegistry(source)}:{}),complete,checks,subdivisions,...(options.trySingle?{singleAccepted:singleAccepted??false}:{}),maxCrossings,maxChecks,verifySvg,verifyRoundTrip,attempts,
     coverage:{nodes:nodes.size,edges:edgeIndices.length,pages:pages.length,initialPages:initial.coverage.pages,
       nodeInstances:pages.reduce((n,p)=>n+p.nodes.length,0),initialNodeInstances:initial.coverage.nodeInstances},
     pages:finished.map((p,i)=>({page:i+1,volume:Math.floor(i/12)+1,localPage:i%12+1,nodeIds:p.model.nodes.map(n=>n.id),edgeIndices:p.indices,status:p.status,

@@ -18,6 +18,7 @@ import { prepareC4Document } from "../drawio/c4-export.js";
 import { importC4Drawio } from "../drawio/c4-import.js";
 import { diffC4 } from "../drawio/c4-diff.js";
 import { splitC4 } from "../drawio/c4-split.js";
+import {withReferenceLabels,relationshipRegistry} from "../drawio/relationship-registry.js";
 import { buildRelationshipMatrix } from "../drawio/access-matrix.js";
 import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
@@ -80,6 +81,7 @@ const c4NodeSchema: z.ZodType<C4Node> = z.object({
 
 const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
   ref: z.string().min(1).optional(),
+  displayRef: z.string().regex(/^R[0-9A-F]{5,64}$/).optional(),
   sourceId: z.string().min(1).optional(),
   from: z.string().min(1),
   to: z.string().min(1),
@@ -102,6 +104,7 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   title: z.string().min(1).describe("Diagram title; becomes the NN-slug.drawio file name"),
   kind: z.enum(["C2", "DD", "ACL", "FLOW"]),
   detail: z.enum(["compact", "full"]).optional(),
+  edgeLabels: z.literal("reference").optional(),
   nodeSizing: z.enum(["catalog", "adaptive"]).optional(),
   contrastText: z.boolean().optional(),
   relationshipLayers: z.boolean().optional(),
@@ -368,11 +371,14 @@ export function buildServer(runtime: Runtime): McpServer {
         ),
         render: z.boolean().optional().describe("Also export NN-slug.drawio.png via the headless draw.io viewer (requires Chromium)"),
         includeMatrix: z.boolean().optional().describe("Return relationship rows, permissions and evidence from the same model"),
+        referenceLabels:z.boolean().optional().describe("Use short presentation-only relationship IDs; returns full registry"),
+        includeRegistry:z.boolean().optional().describe("Return full relationship metadata registry"),
         renderSvg: z.boolean().optional().describe("Export standalone vector SVG via the audited viewer"),
       },
     },
-    async ({ model, render, includeMatrix, renderSvg }) => {
+    async ({ model:input, render, includeMatrix, renderSvg, referenceLabels, includeRegistry }) => {
       try {
+        const model=referenceLabels?("pages" in input?{...input,pages:input.pages.map(withReferenceLabels)}:withReferenceLabels(input)):input;
         const pages=c4Pages(model);
         const prepared=await prepareC4Document(model,Boolean(render),Boolean(renderSvg));
         const saved=await saveDrawioDiagram({dir:runtime.docsDir,title:model.title,drawio:prepared.xml,
@@ -390,6 +396,7 @@ export function buildServer(runtime: Runtime): McpServer {
           pages: pages.length,
           quality: prepared.quality,
           ...(includeMatrix?{relationships:buildRelationshipMatrix(model)}:{}),
+          ...(referenceLabels||includeRegistry?{registry:pages.map(relationshipRegistry)}:{}),
           ...(renderSvg?{svgPages:prepared.pages.map((p,i)=>({title:p.title,path:join(runtime.docsDir,`${saved.index}-${saved.slug}.drawio${i===0?"":`.page-${i+1}`}.svg`)}))}:{}),
           ...(exports[0] ? { png: exports[0].path, width: exports[0].width, height: exports[0].height, pngPages: exports } : {}),
         });

@@ -91,6 +91,8 @@ export interface C4Edge {
   interaction?: "sync" | "async" | "conditional";
   /** Stable human-readable relationship reference, shared between views. */
   ref?: string;
+  /** Presentation-only reference, distinct from semantic identity. */
+  displayRef?: string;
   /** Original relationship cell ID from a reference projection; not a displayed ref. */
   sourceId?: string;
   from: string;
@@ -118,6 +120,7 @@ export interface C4Model {
   kind: "C2" | "DD" | "ACL" | "FLOW";
   /** Compact presentation preserves full data in object attributes. */
   detail?: "compact" | "full";
+  edgeLabels?: "reference";
   /** Expand catalog dimensions for long visible text without reducing font size. */
   nodeSizing?: "catalog" | "adaptive";
   /** Preserve notation fills; select dark/light text for better contrast. */

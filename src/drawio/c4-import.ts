@@ -64,7 +64,7 @@ interface UnresolvedRelationship {
 }
 interface Cell {id:string; attrs:Record<string,string>; cell:Xml; raw:Xml}
 const textFields={c4Description:"description",c4Summary:"summary",c4Type:"type",c4Technology:"technology",c4Instances:"instances",c4Specifications:"specifications",c4Num:"num"} as const;
-const edgeFields={c4Ref:"ref",c4SourceId:"sourceId",c4Name:"name",c4Technology:"technology",c4Format:"format",c4Route:"route",c4Numbers:"numbers"} as const;
+const edgeFields={c4DisplayRefId:"displayRef",c4Ref:"ref",c4SourceId:"sourceId",c4Name:"name",c4Technology:"technology",c4Format:"format",c4Route:"route",c4Numbers:"numbers"} as const;
 
 /** Read-only semantic extraction. Original layout and unsupported cell metadata
  * stay in the inventory; this is not a pixel-identical Draw.io editor/importer. */
@@ -304,6 +304,7 @@ export function importC4Drawio(xml:string,referenceProfile=false){
       if(plainReferenceEdge)warn("inferred","unlabelled directed connection; no ACL inferred",c.id);
       const e:C4Edge={from:source,to:target,...(referenceProfile?{sourceId:c.id}:{})};
       for(const [attr,key] of Object.entries(edgeFields))if(c.attrs[attr])Object.assign(e,{[key]:c.attrs[attr]});
+      if(graph.attrs.c4EdgeLabels==="reference"&&c.attrs.label!=="<b>"+e.displayRef+"</b>")warn("loss","reference label disagrees with metadata",c.id);
       const l=lifecycle(c);if(l)e.lifecycle=l;
       if(c.attrs.c4Interaction){
         if(["sync","async","conditional"].includes(c.attrs.c4Interaction))e.interaction=c.attrs.c4Interaction as NonNullable<C4Edge["interaction"]>;
@@ -326,7 +327,7 @@ export function importC4Drawio(xml:string,referenceProfile=false){
     if(!nodes.length)warn("loss","no recognized C4 nodes");
     sourceCoverage.push({page:pageNo,vertices:cells.filter(c=>c.cell.attrs.vertex==="1").length,edges:cells.filter(c=>c.cell.attrs.edge==="1").length,boundaryIds:[...bounds.keys()],nodeIds:[...originalNodeIds],edgeIds:projectedEdges,boundaryProxyIds:[...boundaryProxyIds]});
     const allGrouped=nodes.every(n=>n.lane!==undefined);
-    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4Layout==="corporate"?{layout:"corporate" as const}:{}),...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(graph.attrs.c4ContrastText==="1"?{contrastText:true}:{}),...(graph.attrs.c4RasterScale==="native"?{rasterScale:"native" as const}:{}),...(graph.attrs.c4RelationshipLayers==="1"?{relationshipLayers:true}:{}),...(graph.attrs.c4BoundaryStyle==="footer"||referenceProfile&&referenceBoundaries.size?{boundaryStyle:"footer" as const}:{}),...(direct?{directBoundaryEndpoints:true}:{}),...(boundaryMetadata.length?{boundaryMetadata}:{}),...(detail?{detail}:{}),nodes,edges,
+    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4Layout==="corporate"?{layout:"corporate" as const}:{}),...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(graph.attrs.c4ContrastText==="1"?{contrastText:true}:{}),...(graph.attrs.c4RasterScale==="native"?{rasterScale:"native" as const}:{}),...(graph.attrs.c4RelationshipLayers==="1"?{relationshipLayers:true}:{}),...(graph.attrs.c4BoundaryStyle==="footer"||referenceProfile&&referenceBoundaries.size?{boundaryStyle:"footer" as const}:{}),...(direct?{directBoundaryEndpoints:true}:{}),...(boundaryMetadata.length?{boundaryMetadata}:{}),...(detail?{detail}:{}),...(graph.attrs.c4EdgeLabels==="reference"?{edgeLabels:"reference" as const}:{}),nodes,edges,
       ...(allGrouped&&bounds.size?{lanes:[...bounds.values()]}:{}),...(laneParents.length?{laneParents}:{})};
     // Empty boundaries in mixed root/group models may not be representable in
     // the existing lane contract. Report that fact instead of claiming fidelity.

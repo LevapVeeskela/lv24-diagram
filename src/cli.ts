@@ -16,6 +16,7 @@ import { c4Pages } from "./drawio/c4ppr.js";
 import { prepareC4Document } from "./drawio/c4-export.js";
 import { importC4Drawio } from "./drawio/c4-import.js";
 import { diffC4 } from "./drawio/c4-diff.js";
+import { withReferenceLabels,relationshipRegistry } from "./drawio/relationship-registry.js";
 import { refineC4 } from "./drawio/c4-refine.js";
 import { splitC4 } from "./drawio/c4-split.js";
 import { compareVisualPng } from "./drawio/visual-diff.js";
@@ -212,7 +213,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   const input = flagString(args, "in") ?? args.positionals[0];
   const out = flagString(args, "out");
   if (!input || !out) {
-    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--title <title>]");
+    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--title <title>]");
     return 2;
   }
   const inPath = resolve(input);
@@ -241,13 +242,15 @@ async function commandC4(args: CliArgs): Promise<number> {
     return 2;
   }
   const title = flagString(args, "title");
-  const model: C4Model | C4Document = title ? { ...parsedModel.data, title } : parsedModel.data;
+  let model: C4Model | C4Document = title ? { ...parsedModel.data, title } : parsedModel.data;
+  if(flagBoolean(args,"reference-labels"))model="pages" in model?{...model,pages:model.pages.map(withReferenceLabels)}:withReferenceLabels(model);
+  const registryFlag=flagString(args,"registry");
   const pages = c4Pages(model);
   const outPath = resolve(out);
   const pngFlag = flagString(args, "png");
   const matrixFlag=flagString(args,"matrix");
   const svgFlag=flagString(args,"svg");
-  const outputPaths=[outPath,...(matrixFlag?[resolve(matrixFlag)]:[])];
+  const outputPaths=[outPath,...(matrixFlag?[resolve(matrixFlag)]:[]),...(registryFlag?[resolve(registryFlag)]:[])];
   for(const flag of [pngFlag,svgFlag])if(flag){
     const path=resolve(flag),ext=extname(path);
     for(let i=0;i<pages.length;i++)outputPaths.push(i===0?path:path.slice(0,path.length-ext.length)+`.page-${i+1}`+ext);
@@ -289,6 +292,7 @@ async function commandC4(args: CliArgs): Promise<number> {
       }
       report.svg=svgPath;report.svgPages=exports;
     }
+    if(registryFlag){await writeJson(registryFlag,{pages:c4Pages(model).map(relationshipRegistry)});report.registry=resolve(registryFlag);}
     if(matrixFlag){
       const matrixPath=resolve(matrixFlag);
       await mkdir(dirname(matrixPath),{recursive:true});
@@ -388,12 +392,13 @@ async function commandC4Split(args:CliArgs):Promise<number>{
 }
 async function commandC4Refine(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out");
-  if(!input||!out){console.error("usage: c4-refine --in model.json --out report.json [--page N] [--max-nodes N] [--max-edges N] [--max-crossings N] [--max-checks N] [--pack-context] [--verify-svg] [--verify-round-trip]");return 2;}
+  if(!input||!out){console.error("usage: c4-refine --in model.json --out report.json [--page N] [--max-nodes N] [--max-edges N] [--max-crossings N] [--max-checks N] [--pack-context] [--reference-labels] [--try-single] [--fallback-budget N] [--verify-svg] [--verify-round-trip]");return 2;}
   try{
     distinctPaths([input],[out]);
-    const result=await refineC4(await selectC4Page(input,flagString(args,"page")),{
+    const source=await selectC4Page(input,flagString(args,"page"));
+    const result=await refineC4(flagBoolean(args,"reference-labels")?withReferenceLabels(source):source,{
       maxNodes:Number(flagString(args,"max-nodes")??18),maxEdges:Number(flagString(args,"max-edges")??24),contextPacking:flagBoolean(args,"pack-context")?"affinity":"separate",
-      maxCrossings:Number(flagString(args,"max-crossings")??8),maxChecks:Number(flagString(args,"max-checks")??40),verifySvg:flagBoolean(args,"verify-svg"),verifyRoundTrip:flagBoolean(args,"verify-round-trip")});
+      maxCrossings:Number(flagString(args,"max-crossings")??8),maxChecks:Number(flagString(args,"max-checks")??40),trySingle:flagBoolean(args,"try-single"),...(flagString(args,"fallback-budget")?{fallbackLayoutBudget:Number(flagString(args,"fallback-budget"))}:{}),verifySvg:flagBoolean(args,"verify-svg"),verifyRoundTrip:flagBoolean(args,"verify-round-trip")});
     await writeJson(out,result);
     console.log(JSON.stringify({report:resolve(out),complete:result.complete,checks:result.checks,subdivisions:result.subdivisions,coverage:result.coverage}));
     return result.complete?0:1;
@@ -643,12 +648,12 @@ function usage(): string {
     "  lv24-diagram doctor [--strict]       check node, chromium, draw.io, database, brain",
     "  lv24-diagram render <file.mmd>       lint and render to SVG/PNG",
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
-    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--title <title>]",
+    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
     "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial] [--reference-profile]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
-    "  lv24-diagram c4-refine --in model.json --out report.json [--max-crossings N] [--max-checks N] [--pack-context] [--verify-svg] [--verify-round-trip]",
+    "  lv24-diagram c4-refine --in model.json --out report.json [--max-crossings N] [--max-checks N] [--pack-context] [--reference-labels] [--try-single] [--fallback-budget N] [--verify-svg] [--verify-round-trip]",
     "  lv24-diagram c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--depth N] [--model view.json]",
     "  lv24-diagram visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>]",
     "  lv24-diagram confluence-read --page ID --base-url HTTPS_URL --out FILE [--attachment EXACT_NAME] [--user LOGIN]",
