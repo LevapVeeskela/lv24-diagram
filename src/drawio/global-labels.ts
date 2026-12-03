@@ -1,24 +1,26 @@
+import {labelAssociation} from "./label-association.js";
 import {clearLabelChoices,overlapArea,placeEdgeLabel,type Point,type Rect,type LabelPlacement} from "./orthogonal.js";
 export interface LabelTask {index:number;path:Point[];size:{w:number;h:number}}
 /** Evaluate bounded allocation orders against the whole fixed route set.
  * Each order uses the same collision predicate as the original allocator. */
-export function allocateLabels(tasks:LabelTask[],blocked:Rect[],paths:Point[][],bounds:Rect){
+export function allocateLabels(tasks:LabelTask[],blocked:Rect[],paths:Point[][],bounds:Rect,associationAware=false){
  const hard=(a:LabelTask,b:LabelTask)=>b.size.w*b.size.h-a.size.w*a.size.h||a.index-b.index;
  const length=(p:Point[])=>p.slice(1).reduce((n,v,i)=>n+Math.abs(v.x-p[i]!.x)+Math.abs(v.y-p[i]!.y),0);
  const orders=[tasks,[...tasks].sort(hard),[...tasks].sort((a,b)=>length(a.path)-length(b.path)||hard(a,b)),[...tasks].reverse()];
- let best=new Map<number,LabelPlacement>(),bestCrowded=Infinity,bestShift=Infinity;
+ let best=new Map<number,LabelPlacement>(),bestCrowded=Infinity,bestShift=Infinity,bestAssociation=Infinity;
  for(const order of orders){
   const occupied=[...blocked],chosen=new Map<number,LabelPlacement>();
-  let crowded=0,shift=0;
+  let crowded=0,shift=0,association=0;
   for(const t of order){
-   const p=placeEdgeLabel(t.path,t.size,occupied,paths.filter(p=>p!==t.path),bounds);
+   const p=placeEdgeLabel(t.path,t.size,occupied,paths.filter(p=>p!==t.path),bounds,associationAware);
+   if(associationAware){const a=labelAssociation(p.box,t.path,paths.filter(v=>v!==t.path));association+=Number(a.detached)+Number(a.ambiguous);}
    chosen.set(t.index,p);occupied.push(p.box);crowded+=Number(p.crowded);shift+=Math.abs(p.offset.x)+Math.abs(p.offset.y);
   }
-  if(crowded<bestCrowded||crowded===bestCrowded&&shift<bestShift){best=chosen;bestCrowded=crowded;bestShift=shift;}
-  if(crowded===0&&shift===0)break;
+  if(crowded<bestCrowded||crowded===bestCrowded&&(association<bestAssociation||association===bestAssociation&&shift<bestShift)){best=chosen;bestCrowded=crowded;bestShift=shift;bestAssociation=association;}
+  if(crowded===0&&shift===0&&association===0)break;
  }
  if(bestCrowded>0&&tasks.length<=80){
-  const choices=new Map(tasks.map(t=>[t.index,clearLabelChoices(t.path,t.size,blocked,paths.filter(p=>p!==t.path),bounds)]));
+  const choices=new Map(tasks.map(t=>[t.index,clearLabelChoices(t.path,t.size,blocked,paths.filter(p=>p!==t.path),bounds,24,associationAware)]));
   const solved=solveLabelChoices(choices,4000);
   if(solved)best=solved;
  }

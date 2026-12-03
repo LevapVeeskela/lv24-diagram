@@ -306,6 +306,8 @@ interface LayoutVariant {
   hierarchy?:HierarchyOptions;
   negotiate?:boolean;
   reservePorts?:boolean;
+  channels?:boolean;
+  association?:boolean;
 }
 export interface C4LayoutCandidate {
   xml: string;
@@ -340,7 +342,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   }
   emitLanes(model,plan, lines);
   emitNodes(model, plan, lines);
-  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false);
+  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
@@ -367,7 +369,9 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
     {name:"corporate-negotiated",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true},
     {name:"corporate-negotiated-wide",hierarchy:{aspect:1.8,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true},
     {name:"corporate-reserved",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,reservePorts:true},
-    {name:"corporate-reserved-wide",hierarchy:{aspect:1.8,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,reservePorts:true}
+    {name:"corporate-reserved-wide",hierarchy:{aspect:1.8,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,reservePorts:true},
+    {name:"corporate-channels",hierarchy:{aspect:1.2,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,channels:true},
+    {name:"corporate-associated",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,association:true}
   ]:[BASE_VARIANT];
   if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
     variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
@@ -880,7 +884,7 @@ export function relationshipLayerKey(edge:C4Edge):number{
 function relationshipLayerName(key:number):string{
   return [key&1?"ACL":"",key&2?"FLOW":"",key&4?"Changes":""].filter(Boolean).join(" + ")||"Other relationships";
 }
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false): LayoutMetrics {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false): LayoutMetrics {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=nodeDimensions(model,cell.node);
@@ -940,7 +944,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
 
     const edge=model.edges[index]!;
     const source=terminal(edge.from,edge.to), target=edge.from===edge.to?source:terminal(edge.to,edge.from);
-    const route=routeOrthogonal(source,target,obstacles,others,crossingPenalty,disjoint,reservations?.get(index));
+    const route=routeOrthogonal(source,target,obstacles,others,crossingPenalty,disjoint,reservations?.get(index),channels);
     if(!route)return undefined;
     const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
       {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];
@@ -979,7 +983,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
   const globalLabels=global?allocateLabels(model.edges.flatMap((e,index)=>{
     const size=labelSize(e);
     return size? [{index,size,path:routes.get(index)!.path}]:[];
-  }),labelObstacles,used,pageBounds):undefined;
+  }),labelObstacles,used,pageBounds,channels||association):undefined;
   for (const [index, edge] of model.edges.entries()) {
     const kind = edge.numbers !== undefined ? "flow" : "call";
     const stroke = C4PPR_STYLES.lifecycle[edge.lifecycle ?? "existing"];

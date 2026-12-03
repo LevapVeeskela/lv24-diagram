@@ -60,6 +60,13 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
       if(cap!==undefined)unique.sort((a,b)=>a.reviewLabels-b.reviewLabels||Number(a.metrics.sharedLength>8)-Number(b.metrics.sharedLength>8)||
         Number(a.metrics.crossings>cap)-Number(b.metrics.crossings>cap)||Math.max(0,a.metrics.crossings-cap)-Math.max(0,b.metrics.crossings-cap)||a.metrics.score-b.metrics.score);
       const shortlist=unique.slice(0,3);
+      const channelMode=page.layout==="corporate"&&(page.layoutBudget??0)>=11;
+      if(channelMode){
+        const channel=unique.find(c=>c.variant.startsWith("corporate-channels"));
+        if(channel&&!shortlist.includes(channel))shortlist.push(channel);
+        const associated=unique.find(c=>c.variant==="corporate-associated");
+        if(associated&&!shortlist.includes(associated))shortlist.push(associated);
+      }
       if(base&&!shortlist.some(c=>c.xml===base.xml))shortlist[shortlist.length-1]=base;
       for(const candidate of extra)if(!shortlist.some(c=>c.xml===candidate.xml))shortlist.push(candidate);
       let winner:PreparedPage|undefined;
@@ -84,7 +91,8 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
           const rank=(p:PreparedPage)=>{
             const metrics=p.render?.geometry?.metrics??p.candidate.metrics;
             return [p.render?.geometry?.verified?0:1,p.candidate.reviewLabels,
-              ...(cap!==undefined?[Number(metrics.crossings>cap),Math.max(0,metrics.crossings-cap)]:[]),metrics.score];
+              ...(cap!==undefined?[Number(metrics.crossings>cap),Math.max(0,metrics.crossings-cap)]:[]),
+              ...(channelMode?[ (p.render?.geometry?.labelAssociation.detached.length??0)+(p.render?.geometry?.labelAssociation.ambiguous.length??0) ]:[]),metrics.score];
           };
           if(!winner || rank(next).some((v,k)=>v<rank(winner!)[k]! && rank(next).slice(0,k).every((a,l)=>a===rank(winner!)[l])))winner=next;
         }catch(error){rejected++;lastError=error;const ext=external.find(e=>e.variant===candidate.variant);if(ext){ext.status="render-rejected";ext.reason=error instanceof Error?error.message:String(error);}}

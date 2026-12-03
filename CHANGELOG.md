@@ -225,3 +225,5 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Add overview depth and retain aggregate relationship identities in sourceId with shorter visible count labels.
 
 - Add bounded conflict-negotiated orthogonal routes, soft terminal reservations and multi-order label allocation with capped constraint-search fallback in the experimental corporate profile.
+
+- Add rendered own-route label association metrics and experimental soft spatial routing tracks with length-weighted near-parallel congestion cost.

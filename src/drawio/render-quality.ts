@@ -1,4 +1,5 @@
 import { overlapArea, segmentHitsRect, type Point, type Rect } from "./orthogonal.js";
+import { labelAssociation } from "./label-association.js";
 import { measureLayout, type LayoutMetrics } from "./layout-metrics.js";
 
 export interface RenderedCell {
@@ -35,6 +36,7 @@ export interface RenderedGeometryAudit {
   verified: boolean;
   metrics: LayoutMetrics;
   readability: ReadabilityAudit;
+  labelAssociation:{measured:number;detached:string[];ambiguous:string[];maxOwnDistance:number|null};
   canvasClipping: string[];
 }
 export interface ReadabilityAudit {
@@ -87,7 +89,8 @@ export function auditRenderedGeometry(cells: readonly RenderedCell[]): RenderedG
   const extents=[...cells.flatMap(c=>[c.box,c.text].filter((b):b is Rect=>Boolean(b)).flatMap(b=>[{x:b.x,y:b.y},{x:b.x+b.w,y:b.y+b.h}])),...paths.flat()];
   const minX=Math.min(0,...extents.map(p=>p.x)),minY=Math.min(0,...extents.map(p=>p.y));
   const bounds={x:minX,y:minY,w:Math.max(1,...extents.map(p=>p.x))-minX,h:Math.max(1,...extents.map(p=>p.y))-minY};
-  const result:RenderedGeometryAudit={metrics:measureLayout(paths,boxes,bounds),readability:auditReadability(cells),canvasClipping:cells.filter(c=>c.clipped).map(c=>c.id),stage:"viewer-cell-states",nodes:nodes.length,edges:edges.length,edgeLabels:edges.filter(e=>e.text).length,
+  const associations=edges.flatMap(e=>e.text&&e.points&&e.points.length>=2?[{id:e.id,...labelAssociation(e.text,e.points,edges.flatMap(o=>o!==e&&o.points&&o.points.length>=2?[o.points]:[]))}]:[]);
+  const result:RenderedGeometryAudit={labelAssociation:{measured:associations.length,detached:associations.filter(a=>a.detached).map(a=>a.id),ambiguous:associations.filter(a=>a.ambiguous).map(a=>a.id),maxOwnDistance:associations.length?Math.round(Math.max(...associations.map(a=>a.own))*100)/100:null},metrics:measureLayout(paths,boxes,bounds),readability:auditReadability(cells),canvasClipping:cells.filter(c=>c.clipped).map(c=>c.id),stage:"viewer-cell-states",nodes:nodes.length,edges:edges.length,edgeLabels:edges.filter(e=>e.text).length,
     missingGeometry:[],edgeNode:[],edgeText:[],labelNode:[],labelLabel:[],nodeTextOverflow:[],nodeNode:[],sharedSegments:[],boundaryContainment:[],boundaryOverlap:[],boundaryEndpointErrors:[],verified:false};
   for(const n of nodes) {
     if(!n.box||!n.text) {result.missingGeometry.push(n.id);continue;}
