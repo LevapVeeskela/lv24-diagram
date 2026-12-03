@@ -198,3 +198,10 @@ node dist/src/cli.js doctor
 ## License
 
 Apache-2.0.
+
+
+### Adaptive C4-PPR layout and access metadata
+
+Set `layout: "adaptive"` for multi-column subsystem groups and obstacle-aware orthogonal routes; the default preserves the legacy layout. Set `state: "AS-IS" | "TO-BE" | "unknown"` explicitly. Nodes accept lifecycle and evidence; edges accept `access: { modes: ["R", "ask"], evidence: "proposed", restriction: "Human approval" }` and `interaction: "conditional"`. Access labels describe policy, not a permission boundary. Use separate credentials and filesystem/API ACLs to enforce restrictions. Keep private reference diagrams outside public repositories.
+
+For multi-view documents supply `{ "title": "Architecture", "pages": [ ... ] }` (1–12 C2/DD/ACL models). CLI and MCP save one editable .drawio; subsequent PNGs use a `.page-N` suffix. The manifest links the first PNG. The human-only Confluence CLI fails closed on authentication redirects, malformed REST responses and unconfirmed uploads.

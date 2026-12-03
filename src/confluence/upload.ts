@@ -49,6 +49,7 @@ interface AttachmentResponse {
   status: number;
   ok: boolean;
   entries: AttachmentEntry[];
+  validList: boolean;
   body: string;
 }
 
@@ -78,9 +79,9 @@ function trimBody(text: string): string {
 function toAttachmentEntries(payload: unknown): AttachmentEntry[] {
   if (typeof payload !== "object" || payload === null) return [];
   const results = (payload as { results?: unknown }).results;
-  if (!Array.isArray(results)) return [];
+  const items = Array.isArray(results) ? results : [payload];
   const entries: AttachmentEntry[] = [];
-  for (const item of results) {
+  for (const item of items) {
     if (typeof item !== "object" || item === null) continue;
     const id = (item as { id?: unknown }).id;
     const title = (item as { title?: unknown }).title;
@@ -90,12 +91,19 @@ function toAttachmentEntries(payload: unknown): AttachmentEntry[] {
   return entries;
 }
 
-async function requestAttachments(url: string, init: RequestInit): Promise<AttachmentResponse> {
+async function requestAttachments(url: string, init: RequestInit, token: string): Promise<AttachmentResponse> {
+  const auth = new Headers(init.headers).get("authorization") ?? "";
+  const redact = (value: string) => {
+    for (const secret of [auth, auth.replace(/^(Bearer|Basic) /, ""), token]) {
+      if (secret) value = value.replaceAll(secret, "[redacted]");
+    }
+    return value;
+  };
   let response: Response;
   try {
-    response = await fetch(url, init);
+    response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(30_000) });
   } catch (error) {
-    throw new ConfluenceUploadError({ status: 0, endpoint: url, body: errorMessage(error) });
+    throw new ConfluenceUploadError({ status: 0, endpoint: url, body: redact(errorMessage(error)) });
   }
   const raw = (await response.text()).trim();
   let payload: unknown = null;
@@ -106,7 +114,9 @@ async function requestAttachments(url: string, init: RequestInit): Promise<Attac
       payload = null; // non-JSON body (HTML error page); the trimmed text still reaches the error
     }
   }
-  return { status: response.status, ok: response.ok, entries: toAttachmentEntries(payload), body: trimBody(raw) };
+  const validList = typeof payload === "object" && payload !== null && Array.isArray((payload as {results?:unknown}).results);
+  return { status: response.status, ok: response.ok, entries: toAttachmentEntries(payload), validList,
+    body: trimBody(redact(raw)) };
 }
 
 async function findExistingAttachment(
@@ -115,11 +125,16 @@ async function findExistingAttachment(
   authorization: string,
 ): Promise<AttachmentEntry | undefined> {
   const url = `${attachmentUrl(opts.baseUrl, opts.pageId)}?filename=${encodeURIComponent(name)}`;
-  const response = await requestAttachments(url, { method: "GET", headers: { Authorization: authorization } });
+  const response = await requestAttachments(url, { method: "GET", headers: { Authorization: authorization } }, opts.token);
   if (!response.ok) {
     throw new ConfluenceUploadError({ status: response.status, endpoint: url, body: response.body });
   }
-  return response.entries.find((entry) => entry.title === name);
+  if (!response.validList) {
+    throw new ConfluenceUploadError({ status: response.status, endpoint: url, body: "Expected attachment list; authentication may be required" });
+  }
+  const matches = response.entries.filter((entry) => entry.title === name);
+  if (matches.length > 1) throw new ConfluenceUploadError({status:response.status,endpoint:url,body:"Ambiguous attachment name"});
+  return matches[0];
 }
 
 async function uploadMultipart(
@@ -127,6 +142,7 @@ async function uploadMultipart(
   bytes: Buffer,
   name: string,
   authorization: string,
+  token: string,
 ): Promise<AttachmentResponse> {
   const form = new FormData();
   form.append("file", new Blob([Uint8Array.from(bytes)]), name);
@@ -134,7 +150,7 @@ async function uploadMultipart(
     method: "POST",
     headers: { "X-Atlassian-Token": "nocheck", Authorization: authorization },
     body: form,
-  });
+  }, token);
   if (!response.ok) {
     throw new ConfluenceUploadError({ status: response.status, endpoint, body: response.body });
   }
@@ -150,19 +166,28 @@ async function uploadMultipart(
  * `child/attachment?allowDuplicated=true`.
  */
 export async function uploadConfluenceAttachment(opts: ConfluenceUploadOptions): Promise<ConfluenceUploadResult> {
+  const base = new URL(opts.baseUrl);
+  if (base.protocol !== "https:" && !(base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname))) {
+    throw new TypeError("Confluence URL must use HTTPS (loopback HTTP is allowed)");
+  }
+  if (base.username || base.password || base.search || base.hash) throw new TypeError("Confluence base URL must not include credentials, query or fragment");
+  if (!opts.token.trim()) throw new TypeError("Confluence token is required");
   const authorization = authorizationHeader(opts);
   const bytes = await readFile(opts.filePath);
   const name = basename(opts.filePath);
 
   const existing = await findExistingAttachment(opts, name, authorization);
   const endpoint = existing
-    ? `${attachmentUrl(opts.baseUrl, opts.pageId)}/${existing.id}/data`
+    ? `${attachmentUrl(opts.baseUrl, opts.pageId)}/${encodeURIComponent(existing.id)}/data`
     : `${attachmentUrl(opts.baseUrl, opts.pageId)}?allowDuplicated=true`;
-  const response = await uploadMultipart(endpoint, bytes, name, authorization);
-  const uploaded = response.entries[0];
+  const response = await uploadMultipart(endpoint, bytes, name, authorization, opts.token);
+  const uploaded = response.entries.find(entry=>entry.title===name);
+  if (!uploaded || (existing && uploaded.id!==existing.id)) {
+    throw new ConfluenceUploadError({status:response.status,endpoint,body:"Upload response did not confirm expected attachment; reconcile before retrying"});
+  }
   return {
-    id: uploaded?.id ?? existing?.id ?? name,
-    name: uploaded?.title ?? existing?.title ?? name,
+    id: uploaded.id,
+    name,
     updated: existing !== undefined,
   };
 }

@@ -166,3 +166,13 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 
 - draw.io remains a separate process: it owns the editor and the extension WebSocket (3337).
 - `schema_query` is guarded, not sandboxed; use a read-only database role.
+
+### Unreleased — C4 quality and access semantics
+
+- Add opt-in adaptive grouped layout and deterministic obstacle-aware orthogonal routing.
+- Preserve lifecycle, view state, access modes and evidence across CLI/MCP and draw.io.
+- Fix omission of ungrouped nodes in implicitly grouped models.
+- Include offline draw.io viewer assets in the npm package.
+- Add synthetic regression cases, including a 60-node view.
+- Accept multi-page C2/DD/ACL documents in CLI and MCP, with per-view PNG exports.
+- Fail closed on Confluence authentication redirects and unconfirmed uploads; redact credentials from REST errors.

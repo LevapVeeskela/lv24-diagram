@@ -1,0 +1,119 @@
+/** Deterministic, obstacle-aware orthogonal routing for diagram coordinates. */
+export interface Point { x: number; y: number }
+export interface Rect extends Point { w: number; h: number }
+export interface RoutedEdge { points: Point[]; exit: Point; entry: Point; labelX: number }
+const PAD = 18;
+const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
+const length = (a: Point, b: Point) => Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+function hit(a: Point, b: Point, r: Rect): boolean {
+  if (a.x === b.x) return a.x > r.x && a.x < r.x+r.w && Math.max(a.y,b.y)>r.y && Math.min(a.y,b.y)<r.y+r.h;
+  if (a.y === b.y) return a.y > r.y && a.y < r.y+r.h && Math.max(a.x,b.x)>r.x && Math.min(a.x,b.x)<r.x+r.w;
+  return true;
+}
+function compact(points: Point[]): Point[] {
+  const out: Point[] = [];
+  for (const p of points) {
+    if (out.length && same(out[out.length-1]!,p)) continue;
+    const a=out[out.length-2], b=out[out.length-1];
+    if(a&&b&&((a.x===b.x&&b.x===p.x)||(a.y===b.y&&b.y===p.y))) out.pop();
+    out.push(p);
+  }
+  return out;
+}
+function ports(r: Rect) {
+  return [{x:1,y:.5},{x:0,y:.5},{x:.5,y:1},{x:.5,y:0}].map(f => ({
+    fraction:f, point:{x:r.x+r.w*f.x,y:r.y+r.h*f.y},
+    outer:{x:r.x+r.w*f.x+2*PAD*(f.x-.5),y:r.y+r.h*f.y+2*PAD*(f.y-.5)}
+  }));
+}
+/** Routes use a rectangular visibility grid and A*; no segment may penetrate any node. */
+export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = []): RoutedEdge | undefined {
+  const padded = obstacles.map(r=>({x:r.x-PAD,y:r.y-PAD,w:r.w+2*PAD,h:r.h+2*PAD}));
+  const sp=ports(source), tp=ports(target);
+  const xs=[...new Set([...padded.flatMap(r=>[r.x,r.x+r.w]),...sp.map(p=>p.outer.x),...tp.map(p=>p.outer.x)])].sort((a,b)=>a-b);
+  const ys=[...new Set([...padded.flatMap(r=>[r.y,r.y+r.h]),...sp.map(p=>p.outer.y),...tp.map(p=>p.outer.y)])].sort((a,b)=>a-b);
+  const width=xs.length, point=(i:number):Point=>({x:xs[i%width]!,y:ys[Math.floor(i/width)]!});
+  const index=(p:Point)=>ys.indexOf(p.y)*width+xs.indexOf(p.x);
+  const targets=new Map(tp.map(p=>[index(p.outer),p]));
+  const occupied=(a:Point,b:Point)=>used.reduce((n,path)=>n+path.slice(1).filter((q,i)=>{
+    const p=path[i]!;
+    if(a.x===b.x&&p.x===q.x&&a.x===p.x) return Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y))>Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y));
+    if(a.y===b.y&&p.y===q.y&&a.y===p.y) return Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))>Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x));
+    return false;
+  }).length,0);
+  type State={i:number;dir:number;g:number;f:number;start:number;prev?:State};
+  const heap:State[]=[];
+  const push=(s:State)=>{let i=heap.push(s)-1;while(i){const p=(i-1)>>1;if(heap[p]!.f<=s.f)break;heap[i]=heap[p]!;i=p;}heap[i]=s;};
+  const pop=()=>{const first=heap[0]!,last=heap.pop()!;if(heap.length){let i=0;while(2*i+1<heap.length){let j=2*i+1;if(j+1<heap.length&&heap[j+1]!.f<heap[j]!.f)j++;if(heap[j]!.f>=last.f)break;heap[i]=heap[j]!;i=j;}heap[i]=last;}return first;};
+  const heuristic=(p:Point)=>Math.min(...tp.map(t=>length(p,t.outer)));
+  const best=new Map<number,number>();
+  const offer=(s:State)=>{const key=s.i*3+s.dir;if((best.get(key)??Infinity)<=s.g)return;best.set(key,s.g);push(s);};
+  sp.forEach((p,start)=>offer({i:index(p.outer),dir:2,g:0,f:heuristic(p.outer),start}));
+  while(heap.length){
+    const s=pop(); if(best.get(s.i*3+s.dir)!==s.g)continue;
+    const a=point(s.i), end=targets.get(s.i);
+    if(end && !(source===target && same(sp[s.start]!.outer,end.outer))){
+      const chain:Point[]=[];for(let p:State|undefined=s;p;p=p.prev)chain.push(point(p.i));
+      const start=sp[s.start]!;
+      const all=compact([start.point,...chain.reverse(),end.point]);
+      let total=0,max=0,mid=0;for(let i=1;i<all.length;i++){const d=length(all[i-1]!,all[i]!);if(d>max){max=d;mid=total+d/2;}total+=d;}
+      return {points:all.slice(1,-1),exit:start.fraction,entry:end.fraction,labelX:total?2*mid/total-1:0};
+    }
+    const col=s.i%width,row=Math.floor(s.i/width);
+    for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]] as const){
+      const x=col+dx,y=row+dy;if(x<0||y<0||x>=width||y>=ys.length)continue;
+      const i=y*width+x,b=point(i),dir=dx?0:1;
+      if(padded.some(r=>hit(a,b,r)))continue;
+      const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*80;
+      offer({i,dir,g,f:g+heuristic(b),start:s.start,prev:s});
+    }
+  }
+  return undefined;
+}
+
+export interface LabelPlacement {
+  relativeX: number;
+  offset: Point;
+  box: Rect;
+  crowded: boolean;
+}
+
+function overlapArea(a: Rect, b: Rect): number {
+  return Math.max(0, Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)) *
+    Math.max(0, Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
+}
+
+/** Select a deterministic label anchor and bounded offset, avoiding shapes and previous labels.
+ * Width/height are estimates; a crowded result explicitly records that manual review is needed.
+ */
+export function placeEdgeLabel(path: readonly Point[], size: {w:number; h:number}, blocked: readonly Rect[], otherPaths: readonly Point[][] = []): LabelPlacement {
+  const segments=path.slice(1).map((b,i)=>({a:path[i]!,b,length:length(path[i]!,b)})).filter(s=>s.length>0);
+  const total=segments.reduce((n,s)=>n+s.length,0);
+  let best: LabelPlacement | undefined;
+  let bestScore=Infinity;
+  let walked=0;
+  for(const s of segments){
+    const horizontal=s.a.y===s.b.y;
+    const count=Math.min(15,Math.max(3,Math.ceil(s.length/45)));
+    for(let i=1;i<=count;i++){
+      const f=i/(count+1);
+      const anchor={x:s.a.x+(s.b.x-s.a.x)*f,y:s.a.y+(s.b.y-s.a.y)*f};
+      for(const shift of [0,18,-18,36,-36,60,-60,90,-90,120,-120,160,-160]){
+        const offset=horizontal?{x:0,y:shift}:{x:shift,y:0};
+        const box={x:anchor.x+offset.x-size.w/2,y:anchor.y+offset.y-size.h/2,w:size.w,h:size.h};
+        const occupied=blocked.reduce((n,r)=>n+overlapArea(box,r),0);
+        const crossings=otherPaths.reduce((n,points)=>n+points.slice(1).filter((p,j)=>hit(points[j]!,p,box)).length,0);
+        const rel=total?2*(walked+s.length*f)/total-1:0;
+        // Hard preference for clearance; then other-edge crossings, displacement and endpoint distance.
+        const score=occupied*1000+crossings*100+Math.abs(shift)*1.1+Math.abs(rel)*20+60/(s.length+1);
+        if(score<bestScore){
+          bestScore=score;
+          best={relativeX:rel,offset,box,crowded:occupied>0||crossings>0};
+        }
+      }
+    }
+    walked+=s.length;
+  }
+  const p=path[0]??{x:0,y:0};
+  return best??{relativeX:0,offset:{x:0,y:0},box:{x:p.x-size.w/2,y:p.y-size.h/2,...size},crowded:true};
+}

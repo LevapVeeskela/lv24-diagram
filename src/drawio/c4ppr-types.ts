@@ -27,7 +27,17 @@ export type C4PprKind =
 /** Lifecycle encoded as the line/border colour: existing #06315C, new #7CB342, changed #FFA000, removed #F44336. */
 export type Lifecycle = "existing" | "new" | "changed" | "removed";
 
+/** Evidence is independent of lifecycle and permission. */
+export type Evidence = "observed" | "proposed" | "unknown";
+export type AccessMode = "R" | "W" | "proposal" | "ask" | "deny" | "EXEC" | "unknown";
+export interface C4Access {
+  modes: AccessMode[];
+  evidence: Evidence;
+  restriction?: string;
+}
 export interface C4Node {
+  lifecycle?: Lifecycle;
+  evidence?: Evidence;
   /** Stable id; ends up as the mxCell/object id. */
   id: string;
   kind:
@@ -60,6 +70,10 @@ export interface C4Node {
 }
 
 export interface C4Edge {
+  lifecycle?: Lifecycle;
+  access?: C4Access;
+  /** Interaction semantics, independent of access and lifecycle. */
+  interaction?: "sync" | "async" | "conditional";
   from: string;
   to: string;
   name?: string;
@@ -72,7 +86,7 @@ export interface C4Edge {
 export interface C4Model {
   title: string;
   /** C2 = container/context view, DD = deployment view. */
-  kind: "C2" | "DD";
+  kind: "C2" | "DD" | "ACL";
   nodes: C4Node[];
   edges: C4Edge[];
   /**
@@ -81,4 +95,11 @@ export interface C4Model {
    * the root canvas. Derived from node values when omitted.
    */
   lanes?: readonly string[];
+  /** Adaptive multi-column groups; legacy column layout stays available. */
+  layout?: "columns" | "adaptive";
+  /** Explicit scope of the view (not inferred from its title). */
+  state?: "AS-IS" | "TO-BE" | "unknown";
 }
+
+/** Independent views in a single editable draw.io document. */
+export interface C4Document { title: string; pages: C4Model[] }

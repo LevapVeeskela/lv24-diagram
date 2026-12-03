@@ -17,7 +17,7 @@ function c4Node(overrides: Partial<C4PprNode> & Pick<C4Node, "id" | "kind" | "na
 
 function c2Model(): C4PprModel {
   return {
-    title: "SV - Processing Authorization E1 AS-IS",
+    title: "Example payment service AS-IS",
     kind: "C2",
     lanes: ["Clients", "Core", "Data"],
     nodes: [
@@ -67,7 +67,7 @@ function assertWellFormed(xml: string): void {
 test("emits a valid mxfile with root cells and diagram title", () => {
   const xml = emitC4Drawio(c2Model());
   assert.match(xml, /^<mxfile host="lv24-diagram">/);
-  assert.match(xml, /<diagram id="c4-ppr" name="SV - Processing Authorization E1 AS-IS">/);
+  assert.match(xml, /<diagram id="c4-ppr" name="Example payment service AS-IS">/);
   assert.match(xml, /<mxGraphModel [^>]*pageWidth="\d+" pageHeight="\d+"/);
   assert.match(xml, /<mxCell id="0" \/>/);
   assert.match(xml, /<mxCell id="1" parent="0" \/>/);

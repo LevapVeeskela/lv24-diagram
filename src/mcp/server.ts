@@ -12,9 +12,9 @@ import {
   resolveDocsDir,
 } from "../config.js";
 import { DrawioClient } from "../drawio/client.js";
-import { renderC4Drawio } from "../drawio/c4ppr.js";
+import { c4Pages, renderC4Document, renderC4Drawio } from "../drawio/c4ppr.js";
 import { renderDrawioPng } from "../drawio/render.js";
-import type { C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
+import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
   readManifest,
   saveDiagram,
@@ -56,6 +56,8 @@ const c4NodeSchema: z.ZodType<C4Node> = z.object({
   specifications: z.string().optional().describe("DD only: c4Specifications"),
   lane: z.string().optional().describe("Owning subsystem/boundary name"),
   num: z.string().optional().describe("Element number badge (PRD.C.x.y style)"),
+  lifecycle: z.enum(["existing", "new", "changed", "removed"]).optional(),
+  evidence: z.enum(["observed", "proposed", "unknown"]).optional(),
 });
 
 const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
@@ -66,16 +68,30 @@ const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
   format: z.string().optional(),
   route: z.string().optional(),
   numbers: z.string().optional(),
+  lifecycle: z.enum(["existing", "new", "changed", "removed"]).optional(),
+  interaction: z.enum(["sync", "async", "conditional"]).optional(),
+  access: z.object({
+    modes: z.array(z.enum(["R", "W", "proposal", "ask", "deny", "EXEC", "unknown"])).min(1),
+    evidence: z.enum(["observed", "proposed", "unknown"]),
+    restriction: z.string().optional(),
+  }).optional(),
 });
 
 /** Wire contract of the C4-PPR model shared by the `diagram_c4_drawio` tool and the `c4` CLI command. */
 export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   title: z.string().min(1).describe("Diagram title; becomes the NN-slug.drawio file name"),
-  kind: z.enum(["C2", "DD"]),
+  kind: z.enum(["C2", "DD", "ACL"]),
+  layout: z.enum(["columns", "adaptive"]).optional(),
+  state: z.enum(["AS-IS", "TO-BE", "unknown"]).optional(),
   nodes: z.array(c4NodeSchema),
   edges: z.array(c4EdgeSchema),
   lanes: z.array(z.string().min(1)).optional().describe("Subsystem/boundary names left-to-right; derived from nodes when omitted"),
 });
+
+export const c4DocumentSchema: z.ZodType<C4Model | C4Document> = z.union([
+  c4ModelSchema,
+  z.object({title:z.string().min(1), pages:z.array(c4ModelSchema).min(1).max(12)}),
+]);
 
 export interface Runtime {
   config: DiagramConfig;
@@ -315,31 +331,36 @@ export function buildServer(runtime: Runtime): McpServer {
       description:
         "Render a C4 model (persons, systems, components, modules, db/broker, info objects) into the corporate C4-PPR draw.io notation and save it as NN-slug.drawio under docs.dir, recorded in .diagrams.json and the README index. Optional render=true additionally exports NN-slug.drawio.png via the headless viewer. Returns the file path plus node/edge counts.",
       inputSchema: {
-        model: c4ModelSchema.describe(
-          "C4 model: title, kind (C2 container/context or DD deployment), nodes, edges",
+        model: c4DocumentSchema.describe(
+          "C4 model: title, kind (C2 or DD), nodes, edges; adaptive layout and explicit AS-IS/TO-BE access evidence supported",
         ),
         render: z.boolean().optional().describe("Also export NN-slug.drawio.png via the headless draw.io viewer (requires Chromium)"),
       },
     },
     async ({ model, render }) => {
       try {
-        const xml = renderC4Drawio(model);
+        const xml = renderC4Document(model);
+        const pages = c4Pages(model);
         const saved = await saveDrawioDiagram({ dir: runtime.docsDir, title: model.title, drawio: xml });
-        let png: { path: string; width: number; height: number } | undefined;
+        const exports: { path: string; width: number; height: number; title: string }[] = [];
         if (render) {
-          const pngPath = join(runtime.docsDir, `${saved.index}-${saved.slug}.drawio.png`);
-          const rendered = await renderDrawioPng(xml, pngPath);
-          // refresh manifest/README so the entry carries the png flag (save is idempotent by title)
+          for (const [i,page] of pages.entries()) {
+            const suffix = i === 0 ? "" : `.page-${i+1}`;
+            const pngPath = join(runtime.docsDir, `${saved.index}-${saved.slug}.drawio${suffix}.png`);
+            const rendered = await renderDrawioPng(renderC4Drawio(page), pngPath);
+            exports.push({path:pngPath, ...rendered, title:page.title});
+          }
+          // Primary PNG remains compatible with the existing manifest.
           await saveDrawioDiagram({ dir: runtime.docsDir, title: model.title, drawio: xml, png: true });
-          png = { path: pngPath, width: rendered.width, height: rendered.height };
         }
         return ok({
           path: saved.path,
           index: saved.index,
           slug: saved.slug,
-          nodes: model.nodes.length,
-          edges: model.edges.length,
-          ...(png ? { png: png.path, width: png.width, height: png.height } : {}),
+          nodes: pages.reduce((n,p)=>n+p.nodes.length,0),
+          edges: pages.reduce((n,p)=>n+p.edges.length,0),
+          pages: pages.length,
+          ...(exports[0] ? { png: exports[0].path, width: exports[0].width, height: exports[0].height, pngPages: exports } : {}),
         });
       } catch (error) {
         return fail(error);

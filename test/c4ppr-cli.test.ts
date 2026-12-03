@@ -202,3 +202,33 @@ test("diagram_c4_drawio rejects an invalid model without writing a file", async 
     }
   });
 });
+
+test("CLI and MCP accept multi-view C2/DD/ACL documents", async () => {
+  await withTempDir(async (dir) => {
+    const model = {title:"Three views",pages:[
+      MODEL,
+      {...MODEL,title:"Deployment",kind:"DD" as const},
+      {...MODEL,title:"Permissions",kind:"ACL" as const,state:"TO-BE" as const,
+        edges:[{from:"clerk",to:"core",access:{modes:["R" as const,"deny" as const],evidence:"proposed" as const}}]}
+    ]};
+    const input=join(dir,"multi.json"), output=join(dir,"multi.drawio");
+    await writeFile(input,JSON.stringify(model),"utf8");
+    const run=await runCli(["c4","--in",input,"--out",output]);
+    assert.equal(run.code,0,run.stderr);
+    const xml=await readFile(output,"utf8");
+    assert.equal([...xml.matchAll(/<diagram id="c4-ppr-\d+"/g)].length,3);
+    assert.match(xml,/c4Access="R \/ deny"/);
+    assert.equal(JSON.parse(run.stdout).pages,3);
+    const server=buildServer(testRuntime(dir));
+    const [ct,st]=InMemoryTransport.createLinkedPair();
+    const client=new Client({name:"multi-test",version:"0.0.0"});
+    await Promise.all([server.connect(ct),client.connect(st)]);
+    try {
+      const result=await client.callTool({name:"diagram_c4_drawio",arguments:{model}});
+      assert.ok(!result.isError,JSON.stringify(result.content));
+      const saved=JSON.parse(firstText(result as ToolResult)) as {path:string;pages:number};
+      assert.equal(saved.pages,3);
+      assert.equal((await readFile(saved.path,"utf8")).trim(),xml.trim());
+    } finally { await Promise.all([server.close(),client.close()]); }
+  });
+});

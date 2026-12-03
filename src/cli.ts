@@ -2,7 +2,7 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname, resolve, extname } from "node:path";
 import { promisify } from "node:util";
 
 import { buildArchDiagram, summarizeScan, type ArchView } from "./arch/diagram.js";
@@ -10,13 +10,13 @@ import { scanArchitecture } from "./arch/scan.js";
 import { CONFIG_TEMPLATE, loadConfig, resolveDocsDir, type DiagramConfig } from "./config.js";
 import { ConfluenceUploadError, uploadConfluenceAttachment } from "./confluence/upload.js";
 import { DrawioClient } from "./drawio/client.js";
-import { renderC4Drawio } from "./drawio/c4ppr.js";
-import type { C4Model } from "./drawio/c4ppr-types.js";
+import { c4Pages, renderC4Document, renderC4Drawio } from "./drawio/c4ppr.js";
+import type { C4Document, C4Model } from "./drawio/c4ppr-types.js";
 import { chromiumAvailable, renderDrawioPng } from "./drawio/render.js";
 import { saveDiagram } from "./docs/repository.js";
 import { BrainClient } from "./brain/client.js";
 import { errorMessage, log } from "./log.js";
-import { c4ModelSchema, startStdioServer } from "./mcp/server.js";
+import { c4DocumentSchema, c4ModelSchema, startStdioServer } from "./mcp/server.js";
 import { startHttpServer } from "./http/server.js";
 import { renderMermaid } from "./mermaid/render.js";
 import { lintMermaid } from "./mermaid/lint.js";
@@ -222,7 +222,8 @@ async function commandC4(args: CliArgs): Promise<number> {
     console.error(`${inPath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
   }
-  const parsedModel = c4ModelSchema.safeParse(parsed);
+  const parsedModel = typeof parsed === "object" && parsed !== null && "pages" in parsed
+    ? c4DocumentSchema.safeParse(parsed) : c4ModelSchema.safeParse(parsed);
   if (!parsedModel.success) {
     const problems = parsedModel.error.issues
       .map((issue) => `  - ${issue.path.map(String).join(".") || "model"}: ${issue.message}`)
@@ -231,12 +232,13 @@ async function commandC4(args: CliArgs): Promise<number> {
     return 2;
   }
   const title = flagString(args, "title");
-  const model: C4Model = title ? { ...parsedModel.data, title } : parsedModel.data;
+  const model: C4Model | C4Document = title ? { ...parsedModel.data, title } : parsedModel.data;
+  const pages = c4Pages(model);
   const outPath = resolve(out);
   await mkdir(dirname(outPath), { recursive: true });
-  const xml = renderC4Drawio(model);
+  const xml = renderC4Document(model);
   await writeFile(outPath, xml, "utf8");
-  const report: Record<string, unknown> = { path: outPath, title: model.title, nodes: model.nodes.length, edges: model.edges.length };
+  const report: Record<string, unknown> = { path: outPath, title: model.title, nodes: pages.reduce((n,p)=>n+p.nodes.length,0), edges: pages.reduce((n,p)=>n+p.edges.length,0), pages: pages.length };
   const pngFlag = flagString(args, "png");
   if (pngFlag) {
     const pngPath = resolve(pngFlag);
@@ -246,10 +248,17 @@ async function commandC4(args: CliArgs): Promise<number> {
     }
     try {
       await mkdir(dirname(pngPath), { recursive: true });
-      const rendered = await renderDrawioPng(xml, pngPath);
+      const exports = [];
+      for (const [i,page] of pages.entries()) {
+        const ext=extname(pngPath);
+        const path=i===0?pngPath:pngPath.slice(0,pngPath.length-ext.length)+`.page-${i+1}`+ext;
+        const rendered=await renderDrawioPng(renderC4Drawio(page),path);
+        exports.push({path,...rendered,title:page.title});
+      }
       report.png = pngPath;
-      report.width = rendered.width;
-      report.height = rendered.height;
+      report.width = exports[0]?.width;
+      report.height = exports[0]?.height;
+      report.pngPages = exports;
     } catch (error) {
       console.error(`PNG render failed: ${errorMessage(error)}; the .drawio file was saved to ${outPath}`);
       return 3;

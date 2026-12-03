@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { ConfluenceUploadError, uploadConfluenceAttachment } from "../src/confluence/upload.js";
 
 const BASE_URL = "https://wiki.example";
-const PAGE_ID = "93554297";
+const PAGE_ID = "123456";
 const TOKEN = "test-token";
 const FILE_NAME = "payment.drawio";
 
@@ -223,5 +223,44 @@ test("upload surfaces HTTP errors as typed errors with a trimmed body", async ()
     } finally {
       mock.restore();
     }
+  });
+});
+
+test("OIDC login page with HTTP 200 never triggers a POST", async () => {
+  await withTempFile(async (filePath) => {
+    const original = globalThis.fetch;
+    let requests=0;
+    globalThis.fetch=async (_url, init)=>{
+      requests++;
+      assert.equal(init?.method,"GET");
+      assert.equal(init?.redirect,"error");
+      return new Response("<html>Login required</html>",{status:200,headers:{"content-type":"text/html"}});
+    };
+    try {
+      await assert.rejects(uploadConfluenceAttachment({baseUrl:BASE_URL,pageId:PAGE_ID,token:TOKEN,authType:"bearer",filePath}), /Expected attachment list/);
+      assert.equal(requests,1);
+    } finally {globalThis.fetch=original;}
+  });
+});
+test("unconfirmed upload fails instead of inventing an attachment ID", async () => {
+  await withTempFile(async(filePath)=>{
+    const mock=installFetchMock(()=>({body:{results:[]}}));
+    try {
+      await assert.rejects(uploadConfluenceAttachment({baseUrl:BASE_URL,pageId:PAGE_ID,token:TOKEN,authType:"bearer",filePath}), /did not confirm expected attachment/);
+      assert.equal(mock.calls.length,2);
+    } finally {mock.restore();}
+  });
+});
+test("response echo of a token is redacted",async()=>{
+  await withTempFile(async(filePath)=>{
+    const mock=installFetchMock(()=>({status:403,body:{message:"denied "+TOKEN}}));
+    try {
+      await assert.rejects(uploadConfluenceAttachment({baseUrl:BASE_URL,pageId:PAGE_ID,token:TOKEN,authType:"bearer",filePath}),(error:unknown)=>{
+        assert.ok(error instanceof ConfluenceUploadError);
+        assert.ok(!error.message.includes(TOKEN));
+        assert.match(error.body,/redacted/);
+        return true;
+      });
+    } finally {mock.restore();}
   });
 });
