@@ -54,6 +54,8 @@ export interface C4Node {
     | "deployment-node"
     | "info";
   name: string;
+  /** Optional short visible purpose; full description remains in metadata. */
+  summary?: string;
   description?: string;
   /** c4Type attribute. */
   type?: string;
@@ -74,6 +76,8 @@ export interface C4Edge {
   access?: C4Access;
   /** Interaction semantics, independent of access and lifecycle. */
   interaction?: "sync" | "async" | "conditional";
+  /** Stable human-readable relationship reference, shared between views. */
+  ref?: string;
   from: string;
   to: string;
   name?: string;
@@ -86,7 +90,11 @@ export interface C4Edge {
 export interface C4Model {
   title: string;
   /** C2 = container/context view, DD = deployment view. */
-  kind: "C2" | "DD" | "ACL";
+  kind: "C2" | "DD" | "ACL" | "FLOW";
+  /** Compact presentation preserves full data in object attributes. */
+  detail?: "compact" | "full";
+  /** Strict by default; review permits a visibly flagged estimated crowded label. */
+  quality?: "strict" | "review";
   nodes: C4Node[];
   edges: C4Edge[];
   /**
@@ -95,7 +103,7 @@ export interface C4Model {
    * the root canvas. Derived from node values when omitted.
    */
   lanes?: readonly string[];
-  /** Adaptive multi-column groups; legacy column layout stays available. */
+  /** Adaptive grouping by default; columns changes placement, never routing safety. */
   layout?: "columns" | "adaptive";
   /** Explicit scope of the view (not inferred from its title). */
   state?: "AS-IS" | "TO-BE" | "unknown";

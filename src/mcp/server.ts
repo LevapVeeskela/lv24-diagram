@@ -12,8 +12,8 @@ import {
   resolveDocsDir,
 } from "../config.js";
 import { DrawioClient } from "../drawio/client.js";
-import { c4Pages, renderC4Document, renderC4Drawio } from "../drawio/c4ppr.js";
-import { renderDrawioPng } from "../drawio/render.js";
+import { c4Pages, renderC4Document, renderC4Drawio, summarizeC4Quality } from "../drawio/c4ppr.js";
+import { renderDrawioPng, type DrawioRenderedPng } from "../drawio/render.js";
 import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
   readManifest,
@@ -50,6 +50,7 @@ const c4NodeSchema: z.ZodType<C4Node> = z.object({
   kind: z.enum(C4_NODE_KINDS),
   name: z.string().min(1),
   description: z.string().optional(),
+  summary: z.string().optional(),
   type: z.string().optional().describe("c4Type"),
   technology: z.string().optional().describe("c4Technology"),
   instances: z.string().optional().describe("DD only: c4Instances"),
@@ -61,6 +62,7 @@ const c4NodeSchema: z.ZodType<C4Node> = z.object({
 });
 
 const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
+  ref: z.string().min(1).optional(),
   from: z.string().min(1),
   to: z.string().min(1),
   name: z.string().optional(),
@@ -80,7 +82,9 @@ const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
 /** Wire contract of the C4-PPR model shared by the `diagram_c4_drawio` tool and the `c4` CLI command. */
 export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   title: z.string().min(1).describe("Diagram title; becomes the NN-slug.drawio file name"),
-  kind: z.enum(["C2", "DD", "ACL"]),
+  kind: z.enum(["C2", "DD", "ACL", "FLOW"]),
+  detail: z.enum(["compact", "full"]).optional(),
+  quality: z.enum(["strict", "review"]).optional(),
   layout: z.enum(["columns", "adaptive"]).optional(),
   state: z.enum(["AS-IS", "TO-BE", "unknown"]).optional(),
   nodes: z.array(c4NodeSchema),
@@ -332,7 +336,7 @@ export function buildServer(runtime: Runtime): McpServer {
         "Render a C4 model (persons, systems, components, modules, db/broker, info objects) into the corporate C4-PPR draw.io notation and save it as NN-slug.drawio under docs.dir, recorded in .diagrams.json and the README index. Optional render=true additionally exports NN-slug.drawio.png via the headless viewer. Returns the file path plus node/edge counts.",
       inputSchema: {
         model: c4DocumentSchema.describe(
-          "C4 model: title, kind (C2 or DD), nodes, edges; adaptive layout and explicit AS-IS/TO-BE access evidence supported",
+          "C4 model/document: C2, DD, ACL or FLOW pages. Adaptive layout and strict geometry by default; compact details and explicit access evidence supported",
         ),
         render: z.boolean().optional().describe("Also export NN-slug.drawio.png via the headless draw.io viewer (requires Chromium)"),
       },
@@ -342,12 +346,12 @@ export function buildServer(runtime: Runtime): McpServer {
         const xml = renderC4Document(model);
         const pages = c4Pages(model);
         const saved = await saveDrawioDiagram({ dir: runtime.docsDir, title: model.title, drawio: xml });
-        const exports: { path: string; width: number; height: number; title: string }[] = [];
+        const exports: (DrawioRenderedPng & {path:string;title:string})[] = [];
         if (render) {
           for (const [i,page] of pages.entries()) {
             const suffix = i === 0 ? "" : `.page-${i+1}`;
             const pngPath = join(runtime.docsDir, `${saved.index}-${saved.slug}.drawio${suffix}.png`);
-            const rendered = await renderDrawioPng(renderC4Drawio(page), pngPath);
+            const rendered = await renderDrawioPng(renderC4Drawio(page), pngPath,{expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review"}});
             exports.push({path:pngPath, ...rendered, title:page.title});
           }
           // Primary PNG remains compatible with the existing manifest.
@@ -360,6 +364,7 @@ export function buildServer(runtime: Runtime): McpServer {
           nodes: pages.reduce((n,p)=>n+p.nodes.length,0),
           edges: pages.reduce((n,p)=>n+p.edges.length,0),
           pages: pages.length,
+          quality: {...summarizeC4Quality(xml), renderedGeometryVerified:exports.length===pages.length&&exports.every(p=>p.geometry?.verified===true), renderedAudits:exports.map(p=>({title:p.title,...p.geometry}))},
           ...(exports[0] ? { png: exports[0].path, width: exports[0].width, height: exports[0].height, pngPages: exports } : {}),
         });
       } catch (error) {

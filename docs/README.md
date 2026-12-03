@@ -21,6 +21,7 @@ Entry point for the repository's documentation. The product front door is the
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Context, components, layer DAG, flows, storage, deployment, guardrails, extension points |
 | [design.md](design.md) | Why one server, why TypeScript, read-only DB rationale, unknown reporting, brain pointer |
+| [c4-quality.md](c4-quality.md) | C4-PPR acceptance criteria, three-view pattern, strict geometry validation and implementation plan |
 | [architecture/README.md](architecture/README.md) | Generated index of numbered diagrams (`.mmd` is the source) |
 
 Diagram sources and exports live in `docs/architecture/NN-*.mmd`, `.svg`, `.png`. Regenerate them

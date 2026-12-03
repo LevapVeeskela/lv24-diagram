@@ -1,11 +1,11 @@
 /** Deterministic, obstacle-aware orthogonal routing for diagram coordinates. */
 export interface Point { x: number; y: number }
-export interface Rect extends Point { w: number; h: number }
+export interface Rect extends Point { w: number; h: number; ports?: readonly Point[] }
 export interface RoutedEdge { points: Point[]; exit: Point; entry: Point; labelX: number }
 const PAD = 18;
 const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
 const length = (a: Point, b: Point) => Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
-function hit(a: Point, b: Point, r: Rect): boolean {
+export function segmentHitsRect(a: Point, b: Point, r: Rect): boolean {
   if (a.x === b.x) return a.x > r.x && a.x < r.x+r.w && Math.max(a.y,b.y)>r.y && Math.min(a.y,b.y)<r.y+r.h;
   if (a.y === b.y) return a.y > r.y && a.y < r.y+r.h && Math.max(a.x,b.x)>r.x && Math.min(a.x,b.x)<r.x+r.w;
   return true;
@@ -15,21 +15,30 @@ function compact(points: Point[]): Point[] {
   for (const p of points) {
     if (out.length && same(out[out.length-1]!,p)) continue;
     const a=out[out.length-2], b=out[out.length-1];
-    if(a&&b&&((a.x===b.x&&b.x===p.x)||(a.y===b.y&&b.y===p.y))) out.pop();
+    if(a&&b&&((a.x===b.x&&b.x===p.x&&(b.y-a.y)*(p.y-b.y)>=0)||(a.y===b.y&&b.y===p.y&&(b.x-a.x)*(p.x-b.x)>=0))) out.pop();
     out.push(p);
   }
   return out;
 }
 function ports(r: Rect) {
-  return [{x:1,y:.5},{x:0,y:.5},{x:.5,y:1},{x:.5,y:0}].map(f => ({
+  const fractions = r.ports ?? [
+    {x:1,y:.5},{x:0,y:.5},{x:.5,y:1},{x:.5,y:0},
+    ...[.25,.75].flatMap(p=>[{x:1,y:p},{x:0,y:p},{x:p,y:1},{x:p,y:0}])
+  ];
+  return fractions.map(f => ({
     fraction:f, point:{x:r.x+r.w*f.x,y:r.y+r.h*f.y},
-    outer:{x:r.x+r.w*f.x+2*PAD*(f.x-.5),y:r.y+r.h*f.y+2*PAD*(f.y-.5)}
+    outer:{x:r.x+r.w*f.x+(f.x===0?-PAD:f.x===1?PAD:0),y:r.y+r.h*f.y+(f.y===0?-PAD:f.y===1?PAD:0)}
   }));
 }
 /** Routes use a rectangular visibility grid and A*; no segment may penetrate any node. */
 export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = []): RoutedEdge | undefined {
   const padded = obstacles.map(r=>({x:r.x-PAD,y:r.y-PAD,w:r.w+2*PAD,h:r.h+2*PAD}));
-  const sp=ports(source), tp=ports(target);
+  const validPorts = (rect: Rect) => ports(rect).filter(p =>
+    obstacles.every((r,i)=>r===rect || (!segmentHitsRect(p.point,p.outer,r) &&
+      !(p.outer.x>padded[i]!.x && p.outer.x<padded[i]!.x+padded[i]!.w &&
+        p.outer.y>padded[i]!.y && p.outer.y<padded[i]!.y+padded[i]!.h))));
+  const sp=validPorts(source), tp=validPorts(target);
+  if(!sp.length||!tp.length)return undefined;
   const xs=[...new Set([...padded.flatMap(r=>[r.x,r.x+r.w]),...sp.map(p=>p.outer.x),...tp.map(p=>p.outer.x)])].sort((a,b)=>a-b);
   const ys=[...new Set([...padded.flatMap(r=>[r.y,r.y+r.h]),...sp.map(p=>p.outer.y),...tp.map(p=>p.outer.y)])].sort((a,b)=>a-b);
   const width=xs.length, point=(i:number):Point=>({x:xs[i%width]!,y:ys[Math.floor(i/width)]!});
@@ -45,10 +54,15 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
   const heap:State[]=[];
   const push=(s:State)=>{let i=heap.push(s)-1;while(i){const p=(i-1)>>1;if(heap[p]!.f<=s.f)break;heap[i]=heap[p]!;i=p;}heap[i]=s;};
   const pop=()=>{const first=heap[0]!,last=heap.pop()!;if(heap.length){let i=0;while(2*i+1<heap.length){let j=2*i+1;if(j+1<heap.length&&heap[j+1]!.f<heap[j]!.f)j++;if(heap[j]!.f>=last.f)break;heap[i]=heap[j]!;i=j;}heap[i]=last;}return first;};
-  const heuristic=(p:Point)=>Math.min(...tp.map(t=>length(p,t.outer)));
+  const portPenalty=(p:Point)=>used.reduce((n,path)=>
+    n+(same(path[0]!,p)||same(path[path.length-1]!,p)?240:0),0);
+  const heuristic=(p:Point)=>Math.min(...tp.map(t=>length(p,t.outer)+portPenalty(t.point)));
   const best=new Map<number,number>();
   const offer=(s:State)=>{const key=s.i*3+s.dir;if((best.get(key)??Infinity)<=s.g)return;best.set(key,s.g);push(s);};
-  sp.forEach((p,start)=>offer({i:index(p.outer),dir:2,g:0,f:heuristic(p.outer),start}));
+  sp.forEach((p,start)=>{
+    const g=portPenalty(p.point)+occupied(p.point,p.outer)*500;
+    offer({i:index(p.outer),dir:2,g,f:g+heuristic(p.outer),start});
+  });
   while(heap.length){
     const s=pop(); if(best.get(s.i*3+s.dir)!==s.g)continue;
     const a=point(s.i), end=targets.get(s.i);
@@ -63,8 +77,8 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
     for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]] as const){
       const x=col+dx,y=row+dy;if(x<0||y<0||x>=width||y>=ys.length)continue;
       const i=y*width+x,b=point(i),dir=dx?0:1;
-      if(padded.some(r=>hit(a,b,r)))continue;
-      const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*80;
+      if(padded.some(r=>segmentHitsRect(a,b,r)))continue;
+      const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500;
       offer({i,dir,g,f:g+heuristic(b),start:s.start,prev:s});
     }
   }
@@ -78,7 +92,7 @@ export interface LabelPlacement {
   crowded: boolean;
 }
 
-function overlapArea(a: Rect, b: Rect): number {
+export function overlapArea(a: Rect, b: Rect): number {
   return Math.max(0, Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)) *
     Math.max(0, Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
 }
@@ -86,7 +100,7 @@ function overlapArea(a: Rect, b: Rect): number {
 /** Select a deterministic label anchor and bounded offset, avoiding shapes and previous labels.
  * Width/height are estimates; a crowded result explicitly records that manual review is needed.
  */
-export function placeEdgeLabel(path: readonly Point[], size: {w:number; h:number}, blocked: readonly Rect[], otherPaths: readonly Point[][] = []): LabelPlacement {
+export function placeEdgeLabel(path: readonly Point[], size: {w:number; h:number}, blocked: readonly Rect[], otherPaths: readonly Point[][] = [], bounds?: Rect): LabelPlacement {
   const segments=path.slice(1).map((b,i)=>({a:path[i]!,b,length:length(path[i]!,b)})).filter(s=>s.length>0);
   const total=segments.reduce((n,s)=>n+s.length,0);
   let best: LabelPlacement | undefined;
@@ -101,11 +115,11 @@ export function placeEdgeLabel(path: readonly Point[], size: {w:number; h:number
       for(const shift of [0,18,-18,36,-36,60,-60,90,-90,120,-120,160,-160]){
         const offset=horizontal?{x:0,y:shift}:{x:shift,y:0};
         const box={x:anchor.x+offset.x-size.w/2,y:anchor.y+offset.y-size.h/2,w:size.w,h:size.h};
-        const occupied=blocked.reduce((n,r)=>n+overlapArea(box,r),0);
-        const crossings=otherPaths.reduce((n,points)=>n+points.slice(1).filter((p,j)=>hit(points[j]!,p,box)).length,0);
+        const area=blocked.reduce((n,r)=>n+overlapArea(box,r),0)+(bounds ? Math.max(0,box.w*box.h-overlapArea(box,bounds)) : 0); const occupied=area>1e-6?area:0;
+        const crossings=otherPaths.reduce((n,points)=>n+points.slice(1).filter((p,j)=>segmentHitsRect(points[j]!,p,box)).length,0);
         const rel=total?2*(walked+s.length*f)/total-1:0;
         // Hard preference for clearance; then other-edge crossings, displacement and endpoint distance.
-        const score=occupied*1000+crossings*100+Math.abs(shift)*1.1+Math.abs(rel)*20+60/(s.length+1);
+        const score=(occupied>0||crossings>0?1e9:0)+occupied*1000+crossings*100+Math.abs(shift)*1.1+Math.abs(rel)*20+60/(s.length+1);
         if(score<bestScore){
           bestScore=score;
           best={relativeX:rel,offset,box,crowded:occupied>0||crossings>0};

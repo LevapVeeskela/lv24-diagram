@@ -28,6 +28,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium, type Browser, type Page, type Route } from "playwright";
+import { auditRenderedGeometry, type RenderedGeometryAudit, type RenderedCell } from "./render-quality.js";
 
 export class DrawioRenderError extends Error {
   constructor(message: string, cause?: unknown) {
@@ -46,11 +47,16 @@ export interface DrawioRenderOptions {
   viewportWidth?: number;
   /** Viewport height in CSS pixels (default 900). */
   viewportHeight?: number;
+  /** Inspect actual viewer cell states after layout. */
+  verifyGeometry?: boolean;
+  /** Strict C4 exports reject missing or colliding rendered geometry before screenshot. */
+  expectedGeometry?: { nodes: number; edges: number; strict: boolean };
 }
 
 export interface DrawioRenderedPng {
   width: number;
   height: number;
+  geometry?: RenderedGeometryAudit;
 }
 
 const VIEWER_ROUTE = "/viewer.min.js";
@@ -217,6 +223,9 @@ function embedHtml(xml: string): string {
     'if (typeof GraphViewer === "undefined") { document.body.setAttribute("data-render-error", "viewer.min.js did not load"); }',
     "else {",
     '  if (typeof mxStencilRegistry !== "undefined") { mxStencilRegistry.allowEval = true; }',
+    '  window.__lv24Viewers = [];',
+    '  var init = GraphViewer.prototype.init;',
+    '  GraphViewer.prototype.init = function(){ window.__lv24Viewers.push(this); return init.apply(this, arguments); };',
     "  GraphViewer.processElements();",
     "}",
     "</script>",
@@ -292,6 +301,7 @@ export async function renderDrawioPng(
 
   const server = await startAssetServer(embedHtml(trimmed));
   let browser: Browser | undefined;
+  let geometry: RenderedGeometryAudit | undefined;
   try {
     browser = await launchChromium();
     const context = await browser.newContext({
@@ -315,6 +325,18 @@ export async function renderDrawioPng(
       // The first SVG paints before lazily-fetched stencil sets are applied;
       // give those late redraws a beat, then screenshot the finished element.
       await page.waitForTimeout(STENCIL_SETTLE_MS);
+      if (options.verifyGeometry || options.expectedGeometry) {
+        const cells = await page.evaluate<RenderedCell[]>(RENDERED_CELLS);
+        geometry = auditRenderedGeometry(cells);
+        const expected=options.expectedGeometry;
+        if(expected && (geometry.nodes!==expected.nodes || geometry.edges!==expected.edges)) {
+          geometry.missingGeometry.push("cell-count-mismatch");
+          geometry.verified=false;
+        }
+        if(expected?.strict && !geometry.verified) {
+          throw new DrawioRenderError("rendered geometry rejected: "+JSON.stringify(geometry));
+        }
+      }
       const container = page.locator("div.mxgraph").first();
       await container.screenshot({ path: out, animations: "disabled" });
     } catch (error) {
@@ -326,7 +348,7 @@ export async function renderDrawioPng(
     if (!size) {
       throw new DrawioRenderError(`render did not produce a valid PNG at ${out}`);
     }
-    return size;
+    return {...size,...(geometry?{geometry}:{})};
   } finally {
     await browser?.close().catch(() => {});
     await server.close().catch(() => {});
@@ -377,3 +399,28 @@ async function describeFailure(page: Page): Promise<string> {
     return "no diagram was rendered";
   }
 }
+
+
+// Cell states provide the actual mxGraph route and rendered text bounds in the
+// same coordinate space. Never infer geometry from the original XML here.
+const RENDERED_CELLS = String.raw`(() => {
+  const viewer = (window.__lv24Viewers || []).find(v=>v.graph);
+  if (!viewer) throw new Error("draw.io viewer graph not available");
+  const graph=viewer.graph, model=graph.getModel(), view=graph.getView();
+  const rect = r => r && [r.x,r.y,r.width,r.height].every(Number.isFinite)
+    ? {x:r.x,y:r.y,w:r.width,h:r.height} : undefined;
+  return Object.values(model.cells).flatMap(cell=>{
+    const state=view.getState(cell);
+    if(!state) return [];
+    const id=String(cell.id), val=cell.value, object=val && val.nodeType===1;
+    const edge=model.isEdge(cell), node=model.isVertex(cell) && object && val.hasAttribute("c4Name");
+    const heading=model.isVertex(cell) && /^lane_\d+$/.test(id);
+    const caption=model.isVertex(cell)&&!node&&!heading&&Boolean(state.text);
+    if(!edge&&!node&&!heading&&!caption)return [];
+    return [{id,kind:edge?"edge":node?"node":heading?"heading":"caption",
+      ...(node?{box:rect(state)}:{}),
+      ...(state.text && state.text.boundingBox?{text:rect(state.text.boundingBox)}:{}),
+      ...(edge?{labelExpected:object?Boolean(val.getAttribute("label")):Boolean(val),source:cell.source?.id,target:cell.target?.id,
+        points:(state.absolutePoints||[]).filter(Boolean).map(p=>({x:p.x,y:p.y}))}:{})}];
+  });
+})()`;

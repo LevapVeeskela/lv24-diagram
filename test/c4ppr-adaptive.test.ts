@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { emitC4Drawio, type C4PprModel } from "../src/drawio/c4ppr.js";
+import { emitC4Drawio, summarizeC4Quality, type C4PprModel } from "../src/drawio/c4ppr.js";
 import { placeEdgeLabel, routeOrthogonal, type Rect } from "../src/drawio/orthogonal.js";
 import { c4ModelSchema } from "../src/mcp/server.js";
 
@@ -63,4 +63,45 @@ test("label placement finds a clear anchor away from a blocking shape", () => {
   assert.equal(label.crowded,false);
   const b=label.box;
   assert.ok(b.x+b.w<=shape.x||b.x>=shape.x+shape.w||b.y+b.h<=shape.y||b.y>=shape.y+shape.h);
+});
+
+test("routing safety applies to models without a layout option and to columns", () => {
+  const model:C4PprModel={title:"Defaults",kind:"C2",nodes:[
+    {id:"a",kind:"component",name:"A",lane:"L"},
+    {id:"b",kind:"component",name:"B",lane:"L"},
+    {id:"c",kind:"component",name:"C",lane:"L"}
+  ],edges:[{from:"a",to:"c",name:"Call"}]};
+  for(const m of [model,{...model,layout:"columns" as const}]) {
+    const xml=emitC4Drawio(m);
+    assert.match(xml,/noEdgeStyle=1/);
+    assert.match(xml,/<Array as="points">/);
+    assert.equal(summarizeC4Quality(xml).reviewLabels,0);
+  }
+});
+
+test("strict is default; review mode flags oversized edge label", () => {
+  const model:C4PprModel={title:"Overfull",kind:"ACL",nodes:[
+    {id:"a",kind:"person",name:"Agent"},{id:"b",kind:"module",name:"Outbox"}
+  ],edges:[{from:"a",to:"b",name:"X".repeat(300),access:{modes:["proposal"],evidence:"proposed"}}]};
+  assert.throws(()=>emitC4Drawio(model),/no clear estimated placement/);
+  const quality=summarizeC4Quality(emitC4Drawio({...model,quality:"review"}));
+  assert.equal(quality.status,"review-required");
+  assert.equal(quality.reviewLabels,1);
+  assert.equal(quality.renderedGeometryVerified,false);
+});
+
+test("compact FLOW view preserves full metadata and stable relationship references",()=>{
+  const model:C4PprModel={title:"Flow",kind:"FLOW",detail:"compact",nodes:[
+    {id:"a",kind:"component",name:"A",summary:"Short",description:"Long description"},
+    {id:"b",kind:"component",name:"B"}
+  ],edges:[{from:"a",to:"b",ref:"F01",name:"Call",technology:"HTTP",access:{modes:["R"],evidence:"unknown",restriction:"Full restriction"}}]};
+  const parsed=c4ModelSchema.parse(model);
+  assert.deepEqual(parsed,model);
+  const xml=emitC4Drawio(parsed);
+  assert.match(xml,/c4Summary="Short"/);
+  assert.match(xml,/c4Description="Long description"/);
+  assert.match(xml,/c4Ref="F01"/);
+  assert.match(xml,/c4Restriction="Full restriction"/);
+  assert.match(xml,/%c4Summary%/);
+  assert.match(xml,/%c4Ref%/);
 });

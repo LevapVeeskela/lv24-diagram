@@ -17,7 +17,7 @@
 
 // Model contracts live in c4ppr-types.ts (shared with the CLI/MCP entry
 // points); re-exported here so emitter consumers keep a single import surface.
-import { placeEdgeLabel, routeOrthogonal, type Point, type Rect } from "./orthogonal.js";
+import { placeEdgeLabel, routeOrthogonal, segmentHitsRect, type Point, type Rect } from "./orthogonal.js";
 import type { C4Document, C4Edge, C4Model, C4Node, Lifecycle } from "./c4ppr-types.js";
 
 export type { C4Edge, C4Model, C4Node, Lifecycle };
@@ -268,7 +268,7 @@ export function emitC4Drawio(model: C4PprModel): string {
   lines.push('        <mxCell id="0" />');
   lines.push('        <mxCell id="1" parent="0" />');
   emitLanes(plan, lines);
-  emitNodes(plan, lines);
+  emitNodes(model, plan, lines);
   emitEdges(model, plan, lines);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
@@ -280,6 +280,13 @@ export function emitC4Drawio(model: C4PprModel): string {
 
 /** Spec name (docs/plans §P1) used by the CLI/MCP entry points. */
 export const renderC4Drawio = emitC4Drawio;
+
+/** A pre-render geometry result, not proof of pixel-level or visual acceptance. */
+export function summarizeC4Quality(xml: string) {
+  const reviewLabels = (xml.match(/ c4LabelPlacement="review"/g) ?? []).length;
+  return { stage:"estimated-geometry" as const, status:reviewLabels ? "review-required" : "estimated-clear",
+    reviewLabels, renderedGeometryVerified:false };
+}
 
 export function c4Pages(model: C4Model | C4Document): C4Model[] {
   return "pages" in model ? model.pages : [model];
@@ -328,8 +335,8 @@ function planLayout(model: C4PprModel): Plan {
   const laneNames =
     model.lanes ??
     [...new Set(model.nodes.map((node) => node.lane).filter((lane): lane is string => Boolean(lane)))];
-  const adaptive = model.layout === "adaptive";
-  const titleHeight = adaptive ? 80 : LANE_TITLE_H;
+  const adaptive = model.layout !== "columns";
+  const titleHeight = 80;
   const layoutGroups = laneNames.length ? laneNames : [];
   let nextX = MARGIN;
   const lanes: LaneCell[] = [];
@@ -412,8 +419,8 @@ function validateModel(model: C4PprModel): void {
   if (typeof model.title !== "string" || model.title.trim() === "") {
     throw new C4PprError("model.title must be a non-empty string");
   }
-  if (model.kind !== "C2" && model.kind !== "DD" && model.kind !== "ACL") {
-    throw new C4PprError(`model.kind must be "C2", "DD" or "ACL", got ${JSON.stringify(model.kind)}`);
+  if (model.kind !== "C2" && model.kind !== "DD" && model.kind !== "ACL" && model.kind !== "FLOW") {
+    throw new C4PprError(`model.kind must be "C2", "DD", "ACL" or "FLOW", got ${JSON.stringify(model.kind)}`);
   }
   if (!Array.isArray(model.nodes) || !Array.isArray(model.edges)) {
     throw new C4PprError("model.nodes and model.edges must be arrays");
@@ -495,12 +502,15 @@ function emitLanes(plan: Plan, lines: string[]): void {
   }
 }
 
-function emitNodes(plan: Plan, lines: string[]): void {
+function emitNodes(model: C4PprModel, plan: Plan, lines: string[]): void {
   for (const { node, parent, x, y } of plan.nodes) {
     const element = C4PPR_STYLES.elements[node.kind];
     const attrs = element.attrs.map((attr) => ` ${attr}="${esc(nodeAttrValue(node, attr))}"`).join("") +
-      (node.evidence ? ` c4Evidence="${esc(node.evidence)}"` : "");
-    const label = nodeLabel(node.kind) + (node.evidence ? "<div>[%c4Evidence%]</div>" : "");
+      (node.evidence ? ` c4Evidence="${esc(node.evidence)}"` : "") +
+      (node.summary ? ` c4Summary="${esc(node.summary)}"` : "");
+    const compact = model.detail === "compact";
+    const label = (compact ? "<b>%c4Name%</b>" + (node.summary ? "<div>%c4Summary%</div>" : "") : nodeLabel(node.kind)) +
+      (node.evidence ? "<div>[%c4Evidence%]</div>" : "");
     lines.push(
       `        <object label="${esc(label)}" placeholders="1"${attrs} id="${esc(node.id)}">`,
     );
@@ -528,30 +538,41 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[]): void {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=C4PPR_STYLES.elements[cell.node.kind];
-    rectangles.set(cell.node.id,{x:cell.x+(lane?.x??0),y:cell.y+(lane?.y??0),w:style.w,h:style.h});
+    const rect:Rect={x:cell.x+(lane?.x??0),y:cell.y+(lane?.y??0),w:style.w,h:style.h};
+    // Actor heads are narrow: side ports must terminate on the body, not air.
+    if(cell.node.kind==="person"||cell.node.kind==="ext-person") rect.ports=[
+      {x:0,y:.6},{x:1,y:.6},{x:0,y:.8},{x:1,y:.8},{x:.5,y:0},{x:.5,y:1}
+    ];
+    rectangles.set(cell.node.id,rect);
   }
   const used: Point[][]=[];
   const obstacles=[...rectangles.values()];
   // Boundary title labels are obstacles too: route outside their text area.
-  if (model.layout === "adaptive") for (const lane of plan.lanes) {
+  for (const lane of plan.lanes) {
     const w=Math.min(lane.w-40,Math.max(80,lane.name.length*9+20));
     obstacles.push({x:lane.x+(lane.w-w)/2,y:lane.y+4,w,h:24});
   }
+  // Protect the actual numbered caption area as well as the body.
+  for (const cell of plan.nodes) if (cell.node.num) {
+    const rect=rectangles.get(cell.node.id)!;
+    obstacles.push({x:rect.x-6,y:rect.y-18,w:Math.max(45,cell.node.num.length*7+8),h:16});
+  }
   const routes = model.edges.map((edge,index) => {
-    if(model.layout !== "adaptive") return undefined;
     const source=rectangles.get(edge.from)!, target=rectangles.get(edge.to)!;
     const route=routeOrthogonal(source,target,obstacles,used);
     if(!route) throw new C4PprError(`cannot route edge #${index} without crossing a node`);
     const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
       {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];
+    for (let i=1;i<path.length;i++) {
+      if (obstacles.some(rect => segmentHitsRect(path[i-1]!,path[i]!,rect))) {
+        throw new C4PprError(`edge #${index+1} intersects a node or boundary title`);
+      }
+    }
     used.push(path);
     return {route,path};
   });
-  const labelObstacles = [...obstacles];
-  for (const cell of plan.nodes) if (cell.node.num) {
-    const rect=rectangles.get(cell.node.id)!;
-    labelObstacles.push({x:rect.x-6,y:rect.y-18,w:Math.max(45,cell.node.num.length*7+8),h:16});
-  }
+  const labelObstacles = [...obstacles,{x:plan.legendX,y:TOP_PAD,w:LEGEND_WIDTH,h:plan.legendBottom-TOP_PAD}];
+  const pageBounds = {x:0,y:0,w:plan.pageWidth,h:plan.pageHeight};
   for (const [index, edge] of model.edges.entries()) {
     const kind = edge.numbers !== undefined ? "flow" : "call";
     const stroke = C4PPR_STYLES.lifecycle[edge.lifecycle ?? "existing"];
@@ -561,22 +582,29 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[]): void {
         : `endArrow=classicThin;strokeWidth=2;strokeColor=${stroke};edgeStyle=orthogonalEdgeStyle;jumpStyle=arc;html=1;labelBackgroundColor=none;fontSize=11;`) +
       (edge.interaction === "async" || edge.interaction === "conditional" || edge.access?.modes.includes("deny") || edge.access?.modes.includes("ask") ? "dashed=1;" : "") +
       (edge.access ? "labelBackgroundColor=#ffffff;" : "");
-    const routed = routes[index]?.route;
-    if(routed){
-      style=style.replaceAll("edgeStyle=orthogonalEdgeStyle","edgeStyle=segmentEdgeStyle")+
-        `exitX=${routed.exit.x};exitY=${routed.exit.y};entryX=${routed.entry.x};entryY=${routed.entry.y};exitPerimeter=0;entryPerimeter=0;labelBackgroundColor=#ffffff;`;
-    }
+    const routed = routes[index]!.route;
+    style=style.replaceAll("edgeStyle=orthogonalEdgeStyle","edgeStyle=segmentEdgeStyle")+
+      `exitX=${routed.exit.x};exitY=${routed.exit.y};entryX=${routed.entry.x};entryY=${routed.entry.y};exitPerimeter=0;entryPerimeter=0;noEdgeStyle=1;labelBackgroundColor=#ffffff;`;
     const access = edge.access;
     const attrs = EDGE_ATTRS[kind].map((attr) => ` ${attr}="${esc(edgeAttrValue(edge, attr))}"`).join("") +
+      (edge.ref ? ` c4Ref="${esc(edge.ref)}"` : "") +
       (access ? ` c4Access="${esc(access.modes.map(mode => mode === "proposal" ? "W: proposal" : mode).join(" / "))}" c4Evidence="${esc(access.evidence)}" c4Restriction="${esc(access.restriction ?? "")}"` : "") +
       (edge.interaction ? ` c4Interaction="${esc(edge.interaction)}"` : "");
-    const label = edgeLabel(kind, edge) + (access ? "<div><b>%c4Access%</b> · %c4Evidence%</div><div>%c4Restriction%</div>" : "");
+    const compact = model.detail === "compact";
+    const heading = kind === "flow" ? edge.numbers : edge.name;
+    const label = (edge.ref ? "<b>%c4Ref%</b> " : "") + (compact ? (heading ? (kind === "flow" ? "<b>%c4Numbers%</b>" : "<b>%c4Name%</b>") : "") : edgeLabel(kind, edge)) +
+      (access ? "<div><b>%c4Access%</b> · %c4Evidence%</div>" + (compact ? "" : "<div>%c4Restriction%</div>") : "");
     const parts = [edge.name, [edge.technology,edge.format].filter(Boolean).join(": "), edge.route, edge.numbers,
       access ? access.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / ")+" · "+access.evidence : undefined, access?.restriction].filter((v):v is string=>Boolean(v));
-    const textLines=parts.flatMap(v=>v.split("\n"));
+    const textLines=(compact ? [heading, access ? access.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / ")+" · "+access.evidence : undefined].filter((v):v is string=>Boolean(v)) : parts).flatMap(v=>v.split("\n"));
+    if(edge.ref) {
+      if(textLines.length) textLines[0]=edge.ref+" "+textLines[0];
+      else textLines.push(edge.ref);
+    }
     const size={w:Math.max(32,...textLines.map(line=>line.length*6.8+16)),h:Math.max(22,textLines.length*15+10)};
     const path=routes[index]?.path;
-    const placement=path && textLines.length ? placeEdgeLabel(path,size,labelObstacles,used.filter(p=>p!==path)) : undefined;
+    const placement=path && textLines.length ? placeEdgeLabel(path,size,labelObstacles,used.filter(p=>p!==path),pageBounds) : undefined;
+    if (placement?.crowded && model.quality !== "review") throw new C4PprError(`edge #${index+1} label has no clear estimated placement; split the view or shorten the label`);
     if(placement) labelObstacles.push(placement.box);
     lines.push(
       `        <object label="${esc(label)}" placeholders="1"${attrs}${placement?.crowded ? ' c4LabelPlacement="review"' : ""} id="edge_${index + 1}">`,
@@ -584,12 +612,8 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[]): void {
     lines.push(
       `          <mxCell style="${esc(style)}" edge="1" parent="1" source="${esc(edge.from)}" target="${esc(edge.to)}">`,
     );
-    // Label at 25% from the source so it sits in the lane gutter, not on nodes.
-    if(routed) {
-      lines.push(`            <mxGeometry x="${placement?.relativeX??routed.labelX}" relative="1" as="geometry"><Array as="points">${routed.points.map(p=>`<mxPoint x="${p.x}" y="${p.y}" />`).join("")}</Array><mxPoint as="offset" x="${placement?.offset.x??0}" y="${placement?.offset.y??-12}" /></mxGeometry>`);
-    } else {
-      lines.push('            <mxGeometry x="-0.5" relative="1" as="geometry"><mxPoint as="offset" y="-10" /></mxGeometry>');
-    }
+    // Never let the viewer choose a new route silently.
+    lines.push(`            <mxGeometry x="${placement?.relativeX??routed.labelX}" relative="1" as="geometry"><Array as="points">${routed.points.map(p=>`<mxPoint x="${p.x}" y="${p.y}" />`).join("")}</Array><mxPoint as="offset" x="${placement?.offset.x??0}" y="${placement?.offset.y??-12}" /></mxGeometry>`);
     lines.push("          </mxCell>");
     lines.push("        </object>");
   }

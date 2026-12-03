@@ -81,3 +81,13 @@ test("renderDrawioPng rejects non-XML input without writing a file", { skip: !ch
     );
   });
 });
+
+test("strict rendered geometry validates actual cells and rejects count mismatch", {skip:!chromiumAvailable() && "chromium is not installed"}, async()=>{
+  await withTempDir(async dir=>{
+    const xml=emitC4Drawio(MODEL);
+    const valid=await renderDrawioPng(xml,join(dir,"valid.png"),{expectedGeometry:{nodes:2,edges:1,strict:true}});
+    assert.equal(valid.geometry?.verified,true);
+    assert.equal(valid.geometry?.edgeLabels,1);
+    await assert.rejects(renderDrawioPng(xml,join(dir,"bad.png"),{expectedGeometry:{nodes:3,edges:1,strict:true}}),/rendered geometry rejected/);
+  });
+});

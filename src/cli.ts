@@ -10,7 +10,7 @@ import { scanArchitecture } from "./arch/scan.js";
 import { CONFIG_TEMPLATE, loadConfig, resolveDocsDir, type DiagramConfig } from "./config.js";
 import { ConfluenceUploadError, uploadConfluenceAttachment } from "./confluence/upload.js";
 import { DrawioClient } from "./drawio/client.js";
-import { c4Pages, renderC4Document, renderC4Drawio } from "./drawio/c4ppr.js";
+import { c4Pages, renderC4Document, renderC4Drawio, summarizeC4Quality } from "./drawio/c4ppr.js";
 import type { C4Document, C4Model } from "./drawio/c4ppr-types.js";
 import { chromiumAvailable, renderDrawioPng } from "./drawio/render.js";
 import { saveDiagram } from "./docs/repository.js";
@@ -238,7 +238,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   await mkdir(dirname(outPath), { recursive: true });
   const xml = renderC4Document(model);
   await writeFile(outPath, xml, "utf8");
-  const report: Record<string, unknown> = { path: outPath, title: model.title, nodes: pages.reduce((n,p)=>n+p.nodes.length,0), edges: pages.reduce((n,p)=>n+p.edges.length,0), pages: pages.length };
+  const report: Record<string, unknown> = { path: outPath, title: model.title, nodes: pages.reduce((n,p)=>n+p.nodes.length,0), edges: pages.reduce((n,p)=>n+p.edges.length,0), pages: pages.length, quality: summarizeC4Quality(xml) };
   const pngFlag = flagString(args, "png");
   if (pngFlag) {
     const pngPath = resolve(pngFlag);
@@ -252,13 +252,16 @@ async function commandC4(args: CliArgs): Promise<number> {
       for (const [i,page] of pages.entries()) {
         const ext=extname(pngPath);
         const path=i===0?pngPath:pngPath.slice(0,pngPath.length-ext.length)+`.page-${i+1}`+ext;
-        const rendered=await renderDrawioPng(renderC4Drawio(page),path);
+        const rendered=await renderDrawioPng(renderC4Drawio(page),path,{expectedGeometry:{nodes:page.nodes.length,edges:page.edges.length,strict:page.quality!=="review"}});
         exports.push({path,...rendered,title:page.title});
       }
       report.png = pngPath;
       report.width = exports[0]?.width;
       report.height = exports[0]?.height;
       report.pngPages = exports;
+      report.quality={...summarizeC4Quality(xml),
+        renderedGeometryVerified:exports.every(p=>p.geometry?.verified===true),
+        renderedAudits:exports.map(p=>({title:p.title,...p.geometry}))};
     } catch (error) {
       console.error(`PNG render failed: ${errorMessage(error)}; the .drawio file was saved to ${outPath}`);
       return 3;

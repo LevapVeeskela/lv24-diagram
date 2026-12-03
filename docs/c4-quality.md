@@ -1,0 +1,47 @@
+# C4-PPR diagram quality: acceptance and implementation
+
+## Goal and acceptance contract
+
+A diagram is accepted for a particular model and rendered artifact, not merely because it can be generated. Source-only checks are not evidence of rendered correctness. Preserve architecture semantics and access restrictions independently of layout.
+
+| Check | Strict acceptance |
+|---|---|
+| Model identity | All node IDs and relationship endpoints resolve; stable relationship references survive compact presentation. |
+| Views | Separate C2 topology, ACL policy and FLOW execution when one canvas becomes overloaded; DD remains available. |
+| Routing | Adaptive placement by default; explicit columns still use obstacle-aware orthogonal routing. |
+| Node and label geometry | No node overlaps, edge/node penetration, edge/text intersections, label/node or label/label overlap, text overflow, or missing expected cells. |
+| Shared segments | No detected overlapping unrelated route segments (the geometry audit uses its configured tolerance). |
+| Evidence | Unknown or proposed access must not be presented as observed; restrictions remain in the model and object metadata. |
+| Export | Strict PNG succeeds only after the offline viewer's actual cell states pass the geometry audit. Source-only output reports estimated checks separately. |
+| Reproducibility | Same input and settings give deterministic source; render checks exercise the bundled draw.io viewer when Chromium is available. |
+
+The explicit review mode permits draft output flagged by the report; it is not an acceptance override. Geometry checks use bounded tolerances and are not a substitute for architectural or human visual review. Authorization annotations do not enforce permissions.
+
+## Three-view pattern
+
+1. **C2 — topology:** components, boundaries and actual dependencies; use short labels and references rather than repeating protocols or policy prose.
+2. **ACL — access:** actors, resources, approval conditions and read/write/deny/unknown policy. Keep actual observations distinct from proposals.
+3. **FLOW — execution:** triggers, decisions, approval and artifact paths; retain stable relationship references and do not imply access or execution that is not supported by evidence.
+
+Use one document containing multiple pages. Compact presentation keeps full descriptions and restrictions in draw.io object metadata. Prefer explicit short node summaries; avoid truncating architecture facts silently.
+
+## Implementation and ownership
+
+| Stage | Location | Status |
+|---|---|---|
+| Schema / view contract | `src/drawio/c4ppr-types.ts`, `src/mcp/server.ts` | Implemented: FLOW, compact detail, strict/review, refs |
+| Placement and orthogonal routing | `src/drawio/c4ppr.ts`, `src/drawio/orthogonal.ts` | Implemented: adaptive default, obstacle avoidance, explicit columns remain safe |
+| Pre-render gate | `src/drawio/c4ppr.ts` | Implemented: estimated placement and review flags |
+| Actual viewer audit | `src/drawio/render.ts`, `src/drawio/render-quality.ts` | Implemented: rendered geometry and strict rejection |
+| CLI and MCP | `src/cli.ts`, `src/mcp/server.ts` | Implemented: propagate quality and per-page export |
+| Regression | `test/c4ppr-adaptive.test.ts`, `test/drawio-render.test.ts`, `test/render-quality.test.ts` | Implemented: routing, overloaded labels, metadata, actual render and negative fixtures |
+| Further validation | Representative models with cycles, long multilingual labels, dense multi-lane graphs, scale/viewport variations | Extend benchmark corpus and human review; no universal readability guarantee |
+
+## Repeatable verification
+
+```powershell
+npm test
+node dist/src/cli.js c4 --in model.json --out architecture.drawio --png architecture.png
+```
+
+Inspect the returned quality report for every rendered page. A strict render failure must remain a failure, not be relabeled as success. Review the resulting PNGs at intended display size. Confirm the architecture model and policy with the owner, and retain source and exports outside public repositories when they contain private details.
