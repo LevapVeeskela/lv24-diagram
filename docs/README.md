@@ -21,11 +21,18 @@ Entry point for the repository's documentation. The product front door is the
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Context, components, layer DAG, flows, storage, deployment, guardrails, extension points |
 | [design.md](design.md) | Why one server, why TypeScript, read-only DB rationale, unknown reporting, brain pointer |
+| [c4-quality.md](c4-quality.md) | C4-PPR acceptance criteria, three-view pattern, strict geometry validation and implementation plan |
 | [architecture/README.md](architecture/README.md) | Generated index of numbered diagrams (`.mmd` is the source) |
 
 Diagram sources and exports live in `docs/architecture/NN-*.mmd`, `.svg`, `.png`. Regenerate them
 with `lv24-diagram` (or the repo's `node dist/src/cli.js render <file> --saved "<title>"`) instead of
-editing generated files.
+editing generated files. Architecture diagrams get separate lint budgets (`lint.architecture` in
+`diagram.config.json`: 80 nodes / depth 6 by default, optional `Легенда` requirement). C4-PPR draw.io: the `c4` CLI command and the `diagram_c4_drawio` MCP tool
+render a JSON C4 model into a corporate C4-PPR `.drawio` file and store it through the shared
+repository pipeline: `NN-slug.drawio` is recorded in `.diagrams.json` (`format: "drawio"`) and in the
+README index like the Mermaid sources (spec: [plans/2026-12-03-c4-ppr-spec.md](plans/2026-12-03-c4-ppr-spec.md)).
+Confluence publishing is external write outside the read-only MCP surface: `lv24-diagram confluence-upload`
+(token in `CONFLUENCE_TOKEN`) attaches a generated file to a wiki page — a human runs it, agents never call it.
 
 ## Project documents
 

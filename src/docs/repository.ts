@@ -33,6 +33,8 @@ export interface DiagramManifestEntry {
   slug: string;
   hash: string;
   updatedAt: string;
+  /** Source format; absent means the default Mermaid (.mmd) source. */
+  format?: "drawio";
   png?: boolean;
   svg?: boolean;
 }
@@ -98,9 +100,12 @@ export interface SaveDiagramResult {
 }
 
 function readmeRow(entry: DiagramManifestEntry): string {
-  const files = [`[.mmd](${entry.index}-${entry.slug}.mmd)`];
-  if (entry.svg) files.push(`[.svg](${entry.index}-${entry.slug}.svg)`);
-  if (entry.png) files.push(`[.png](${entry.index}-${entry.slug}.png)`);
+  const base = `${entry.index}-${entry.slug}`;
+  const source = entry.format === "drawio" ? "drawio" : "mmd";
+  const files = [`[.${source}](${base}.${source})`];
+  if (entry.svg) files.push(`[.svg](${base}.svg)`);
+  // drawio renders to NN-slug.drawio.png (embeddable source-of-truth PNG); mermaid to NN-slug.png.
+  if (entry.png) files.push(`[.png](${base}${entry.format === "drawio" ? ".drawio" : ""}.png)`);
   return `| ${entry.index} | ${entry.title} | ${files.join(" ")} | ${entry.updatedAt} |`;
 }
 
@@ -116,40 +121,46 @@ function mergeReadme(existing: string, entry: DiagramManifestEntry): string {
   return [...header, ...body, ""].join("\n");
 }
 
-export async function saveDiagram(input: SaveDiagramInput): Promise<SaveDiagramResult> {
+interface SaveEntryInput {
+  dir: string;
+  title: string;
+  hash: string;
+  format?: "drawio";
+  forceIndex?: string;
+}
+
+interface SavedFiles {
+  files: string[];
+  png?: boolean;
+  svg?: boolean;
+}
+
+/**
+ * Shared repository pipeline: resolve the NN index (reused when the slug is already recorded), let
+ * the caller write the format-specific files, then update the manifest and the README index.
+ */
+async function saveEntry(
+  input: SaveEntryInput,
+  writeFiles: (base: string) => Promise<SavedFiles>,
+): Promise<SaveDiagramResult> {
   await mkdir(input.dir, { recursive: true });
   const manifest = await readManifest(input.dir);
   const slug = slugify(input.title);
   const existing = Object.values(manifest.diagrams).find((entry) => entry.slug === slug);
   const index = input.forceIndex ?? existing?.index ?? (await nextIndex(input.dir));
   const base = `${index}-${slug}`;
-  const hash = contentHash(input.mermaid);
+  const written = await writeFiles(base);
   const updatedAt = new Date().toISOString().slice(0, 10);
-
-  const files: string[] = [];
-  const mmdPath = join(input.dir, `${base}.mmd`);
-  await writeFile(mmdPath, `${input.mermaid.trim()}\n`, "utf8");
-  files.push(mmdPath);
-
-  if (input.png) {
-    const pngPath = join(input.dir, `${base}.png`);
-    await writeFile(pngPath, input.png);
-    files.push(pngPath);
-  }
-  if (input.svg) {
-    const svgPath = join(input.dir, `${base}.svg`);
-    await writeFile(svgPath, input.svg, "utf8");
-    files.push(svgPath);
-  }
 
   const entry: DiagramManifestEntry = {
     index,
     title: input.title,
     slug,
-    hash,
+    hash: input.hash,
     updatedAt,
-    ...(input.png ? { png: true } : {}),
-    ...(input.svg ? { svg: true } : {}),
+    ...(input.format ? { format: input.format } : {}),
+    ...(written.png ? { png: true } : {}),
+    ...(written.svg ? { svg: true } : {}),
   };
   manifest.diagrams[slug] = entry;
   await writeManifest(input.dir, manifest);
@@ -163,9 +174,76 @@ export async function saveDiagram(input: SaveDiagramInput): Promise<SaveDiagramR
   }
   const readme = mergeReadme(existingReadme, entry);
   await writeFile(readmePath, readme, "utf8");
-  files.push(readmePath);
+  return { index, slug, files: [...written.files, readmePath], hash: input.hash, readme };
+}
 
-  return { index, slug, files, hash, readme };
+export async function saveDiagram(input: SaveDiagramInput): Promise<SaveDiagramResult> {
+  return saveEntry(
+    { dir: input.dir, title: input.title, hash: contentHash(input.mermaid), forceIndex: input.forceIndex },
+    async (base) => {
+      const files: string[] = [];
+      const mmdPath = join(input.dir, `${base}.mmd`);
+      await writeFile(mmdPath, `${input.mermaid.trim()}\n`, "utf8");
+      files.push(mmdPath);
+
+      if (input.png) {
+        const pngPath = join(input.dir, `${base}.png`);
+        await writeFile(pngPath, input.png);
+        files.push(pngPath);
+      }
+      if (input.svg) {
+        const svgPath = join(input.dir, `${base}.svg`);
+        await writeFile(svgPath, input.svg, "utf8");
+        files.push(svgPath);
+      }
+      return { files, ...(input.png ? { png: true } : {}), ...(input.svg ? { svg: true } : {}) };
+    },
+  );
+}
+
+export interface SaveDrawioInput {
+  dir: string;
+  title: string;
+  drawio: string;
+  forceIndex?: string;
+  /** A NN-slug.drawio.png has been rendered next to the source. */
+  png?: boolean;
+  /** Fully staged per-page PNG bytes, published with matching source. */
+  pngPages?: readonly Buffer[];
+  svgPages?: readonly string[];
+}
+
+export interface SaveDrawioResult extends SaveDiagramResult {
+  /** Path of the stored NN-slug.drawio file. */
+  path: string;
+}
+
+/** Stores a generated .drawio source; the manifest entry carries format: "drawio". */
+export async function saveDrawioDiagram(input: SaveDrawioInput): Promise<SaveDrawioResult> {
+  const saved = await saveEntry(
+    {
+      dir: input.dir,
+      title: input.title,
+      hash: contentHash(input.drawio),
+      format: "drawio",
+      forceIndex: input.forceIndex,
+    },
+    async (base) => {
+      const path = join(input.dir, `${base}.drawio`);
+      await writeFile(path, `${input.drawio.trim()}\n`, "utf8");
+      const files=[path];
+      for(const [i,bytes] of (input.pngPages??[]).entries()){
+        const target=join(input.dir,`${base}.drawio${i===0?"":`.page-${i+1}`}.png`);
+        await writeFile(target,bytes);files.push(target);
+      }
+      for(const [i,svg] of (input.svgPages??[]).entries()){
+        const target=join(input.dir,`${base}.drawio${i===0?"":`.page-${i+1}`}.svg`);
+        await writeFile(target,svg,"utf8");files.push(target);
+      }
+      return { files, png: input.png === true || Boolean(input.pngPages?.length), ...(input.svgPages?.length?{svg:true}:{}) };
+    },
+  );
+  return { ...saved, path: join(input.dir, `${saved.index}-${saved.slug}.drawio`) };
 }
 
 export function summarizeManifest(manifest: DiagramManifest): string {

@@ -8,6 +8,8 @@ export interface LintFinding {
   message: string;
 }
 
+export type LintKind = "default" | "architecture";
+
 export interface LintBudget {
   maxNodes: number;
   maxNodesHard: number;
@@ -16,6 +18,8 @@ export interface LintBudget {
   maxUnlabeledRatio: number;
   maxSequenceParticipants: number;
   maxErEntities: number;
+  /** Architecture mode only: require a "Легенда" subgraph/node (default false). */
+  requireLegend?: boolean;
 }
 
 export interface LintStats {
@@ -42,6 +46,20 @@ export const DEFAULT_BUDGET: LintBudget = {
   maxUnlabeledRatio: 0.5,
   maxSequenceParticipants: 8,
   maxErEntities: 12,
+  requireLegend: false,
+};
+
+/** Defaults for the architecture (C2/DD) lint profile; also the `lint.architecture` config defaults. */
+export const ARCHITECTURE_LINT_DEFAULTS = {
+  maxNodes: 80,
+  maxDepth: 6,
+  requireLegend: false,
+} as const;
+
+export const ARCHITECTURE_BUDGET: LintBudget = {
+  ...DEFAULT_BUDGET,
+  ...ARCHITECTURE_LINT_DEFAULTS,
+  maxNodesHard: ARCHITECTURE_LINT_DEFAULTS.maxNodes * 2,
 };
 
 function buildAdjacency(parsed: ParsedDiagram): Map<string, string[]> {
@@ -106,7 +124,23 @@ export function graphDepth(parsed: ParsedDiagram): number {
   return best;
 }
 
-export function lintMermaid(source: string, budget: LintBudget = DEFAULT_BUDGET): LintResult {
+/** C4-PPR diagrams carry a legend as a subgraph or node whose text mentions "Легенда". */
+function hasLegend(source: string, parsed: ParsedDiagram): boolean {
+  if (parsed.nodes.some((node) => node.label.toLowerCase().includes("легенда"))) return true;
+  return source
+    .split(/\r?\n/)
+    .some((line) => /^\s*subgraph\b/i.test(line) && line.toLowerCase().includes("легенда"));
+}
+
+export function lintMermaid(
+  source: string,
+  budget: Partial<LintBudget> = {},
+  kind: LintKind = "default",
+): LintResult {
+  const limits: LintBudget = {
+    ...(kind === "architecture" ? ARCHITECTURE_BUDGET : DEFAULT_BUDGET),
+    ...budget,
+  };
   const parsed = parseMermaid(source);
   const findings: LintFinding[] = [];
   const unlabeledEdges = parsed.edges.filter((edge) => !edge.label).length;
@@ -134,33 +168,33 @@ export function lintMermaid(source: string, budget: LintBudget = DEFAULT_BUDGET)
     });
   }
 
-  if (parsed.nodes.length > budget.maxNodesHard) {
+  if (parsed.nodes.length > limits.maxNodesHard) {
     findings.push({
       rule: "node-budget",
       severity: "error",
-      message: `${parsed.nodes.length} nodes exceed the hard limit of ${budget.maxNodesHard}; split the diagram.`,
+      message: `${parsed.nodes.length} nodes exceed the hard limit of ${limits.maxNodesHard}; split the diagram.`,
     });
-  } else if (parsed.nodes.length > budget.maxNodes) {
+  } else if (parsed.nodes.length > limits.maxNodes) {
     findings.push({
       rule: "node-budget",
       severity: "warning",
-      message: `${parsed.nodes.length} nodes is above the recommended ${budget.maxNodes} for an overview diagram.`,
+      message: `${parsed.nodes.length} nodes is above the recommended ${limits.maxNodes} for an overview diagram.`,
     });
   }
 
-  if (parsed.type === "sequence" && parsed.nodes.length > budget.maxSequenceParticipants) {
+  if (parsed.type === "sequence" && parsed.nodes.length > limits.maxSequenceParticipants) {
     findings.push({
       rule: "participants",
       severity: "warning",
-      message: `${parsed.nodes.length} participants exceed the recommended ${budget.maxSequenceParticipants}.`,
+      message: `${parsed.nodes.length} participants exceed the recommended ${limits.maxSequenceParticipants}.`,
     });
   }
 
-  if (parsed.type === "er" && parsed.nodes.length > budget.maxErEntities) {
+  if (parsed.type === "er" && parsed.nodes.length > limits.maxErEntities) {
     findings.push({
       rule: "entities",
       severity: "warning",
-      message: `${parsed.nodes.length} entities exceed the recommended ${budget.maxErEntities}; filter tables.`,
+      message: `${parsed.nodes.length} entities exceed the recommended ${limits.maxErEntities}; filter tables.`,
     });
   }
 
@@ -172,28 +206,37 @@ export function lintMermaid(source: string, budget: LintBudget = DEFAULT_BUDGET)
     });
   }
 
-  if (depth > budget.maxDepth) {
+  if (depth > limits.maxDepth) {
     findings.push({
       rule: "depth",
       severity: "warning",
-      message: `Graph depth is ${depth} levels (recommended ≤ ${budget.maxDepth}). Collapse details into a second diagram.`,
+      message: `Graph depth is ${depth} levels (recommended ≤ ${limits.maxDepth}). Collapse details into a second diagram.`,
     });
   }
 
-  if (longestLabel > budget.maxLabelLength) {
+  if (longestLabel > limits.maxLabelLength) {
     findings.push({
       rule: "label-length",
       severity: "warning",
-      message: `A node label is ${longestLabel} characters (recommended ≤ ${budget.maxLabelLength}). Move long paths into a table.`,
+      message: `A node label is ${longestLabel} characters (recommended ≤ ${limits.maxLabelLength}). Move long paths into a table.`,
     });
   }
 
   const ratio = parsed.edges.length === 0 ? 0 : unlabeledEdges / parsed.edges.length;
-  if (ratio > budget.maxUnlabeledRatio) {
+  if (ratio > limits.maxUnlabeledRatio) {
     findings.push({
       rule: "edge-labels",
       severity: "warning",
       message: `${unlabeledEdges} of ${parsed.edges.length} edges have no label; add short labels (HTTPS, push, issue).`,
+    });
+  }
+
+  if (kind === "architecture" && limits.requireLegend && !hasLegend(source, parsed)) {
+    findings.push({
+      rule: "legend",
+      severity: "warning",
+      message:
+        'Architecture diagrams require a legend: add a subgraph or node titled "Легенда" that explains the notation.',
     });
   }
 

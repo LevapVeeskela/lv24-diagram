@@ -8,6 +8,7 @@ import {
   contentHash,
   readManifest,
   saveDiagram,
+  saveDrawioDiagram,
   slugify,
   summarizeManifest,
 } from "../src/docs/repository.js";
@@ -66,6 +67,28 @@ test("saveDiagram writes mmd/svg/png, index and manifest", async () => {
   assert.equal(again.index, "01", "same slug keeps its index");
   const readme2 = await readFile(join(dir, "README.md"), "utf8");
   assert.equal((readme2.match(/\| 01 \|/g) ?? []).length, 1, "index row is replaced, not duplicated");
+});
+
+test("saveDrawioDiagram records format drawio in manifest and README index", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "lv24-diagram-docs-"));
+  const first = await saveDrawioDiagram({ dir, title: "Payment C2", drawio: "<mxfile><diagram/></mxfile>" });
+  assert.equal(first.index, "01");
+  assert.equal(first.slug, "payment-c2");
+  assert.match(first.path, /01-payment-c2\.drawio$/);
+
+  const readme = await readFile(join(dir, "README.md"), "utf8");
+  assert.match(readme, /\| 01 \| Payment C2 \| \[\.drawio\]\(01-payment-c2\.drawio\) \|/);
+
+  const manifest = await readManifest(dir);
+  const entry = manifest.diagrams["payment-c2"];
+  assert.equal(entry?.format, "drawio");
+  assert.ok(entry?.hash, "manifest entry carries a content hash");
+  assert.match(summarizeManifest(manifest), /01-payment-c2/, "digest counters include drawio entries");
+
+  const again = await saveDrawioDiagram({ dir, title: "Payment C2", drawio: "<mxfile changed/>" });
+  assert.equal(again.index, "01", "same slug keeps its index");
+  const manifestAfter = await readManifest(dir);
+  assert.equal(Object.keys(manifestAfter.diagrams).length, 1, "manifest entry is updated, not duplicated");
 });
 
 test("brain notes never keep credentials", () => {

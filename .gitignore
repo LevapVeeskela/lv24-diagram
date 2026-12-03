@@ -9,3 +9,6 @@ Thumbs.db
 .env.*
 !.env.example
 diagram.config.local.json
+
+# корпоративные фикстуры C4-PPR (не коммитить)
+test/fixtures/c4-ppr/

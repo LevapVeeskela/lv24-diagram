@@ -58,6 +58,22 @@
         "project": { "type": "string", "description": "lv24-brain project id; resolved from cwd when omitted." },
         "binary": { "type": "string", "description": "Path to the brain binary; defaults to $LV24_DIAGRAM_BRAIN_BIN or `brain`." }
       }
+    },
+    "lint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "architecture": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Separate lint budgets for architecture (C2/DD) diagrams; other kinds keep the built-in defaults.",
+          "properties": {
+            "maxNodes": { "type": "integer", "minimum": 1, "default": 80, "description": "Recommended node budget (the hard limit is double)." },
+            "maxDepth": { "type": "integer", "minimum": 1, "default": 6, "description": "Recommended graph depth (longest path in edges)." },
+            "requireLegend": { "type": "boolean", "default": false, "description": "Warn when the diagram has no subgraph or node titled \"Легенда\"." }
+          }
+        }
+      }
     }
   }
 }

@@ -1,4 +1,5 @@
-import { basename, resolve } from "node:path";
+import { filterC4, overviewC4, viewFilters } from "../drawio/c4-views.js";
+import { basename, join, resolve } from "node:path";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -12,9 +13,18 @@ import {
   resolveDocsDir,
 } from "../config.js";
 import { DrawioClient } from "../drawio/client.js";
+import { c4Pages } from "../drawio/c4ppr.js";
+import { prepareC4Document } from "../drawio/c4-export.js";
+import { importC4Drawio } from "../drawio/c4-import.js";
+import { diffC4 } from "../drawio/c4-diff.js";
+import { splitC4 } from "../drawio/c4-split.js";
+import {withReferenceLabels,relationshipRegistry} from "../drawio/relationship-registry.js";
+import { buildRelationshipMatrix } from "../drawio/access-matrix.js";
+import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
   readManifest,
   saveDiagram,
+  saveDrawioDiagram,
   summarizeManifest,
   writeManifest,
 } from "../docs/repository.js";
@@ -22,8 +32,101 @@ import { errorMessage, log } from "../log.js";
 import { buildErDiagram } from "../schema/er.js";
 import { PostgresIntrospector } from "../schema/postgres.js";
 import { isMermaidTheme, renderMermaid, type MermaidTheme } from "../mermaid/render.js";
-import { DEFAULT_BUDGET, lintMermaid } from "../mermaid/lint.js";
+import { ARCHITECTURE_BUDGET, DEFAULT_BUDGET, lintMermaid } from "../mermaid/lint.js";
 import { SERVER_NAME, VERSION } from "../version.js";
+
+/** Node kinds of the C4-PPR notation (see src/drawio/c4ppr-types.ts). */
+const C4_NODE_KINDS = [
+  "person",
+  "ext-person",
+  "system",
+  "ext-system",
+  "component",
+  "ext-component",
+  "module",
+  "ext-module",
+  "db",
+  "broker",
+  "ext-broker",
+  "reference-marker",
+  "external-reference-marker",
+  "neutral-reference-marker",
+  "boundary-endpoint",
+  "annotation",
+  "annotation-warning",
+  "annotation-info",
+  "ext-terminal",
+  "ext-file-storage",
+  "ext-web-app",
+  "deployment-node",
+  "info",
+] as const;
+
+const c4NodeSchema: z.ZodType<C4Node> = z.object({
+  id: z.string().min(1).describe("Stable node id used as the draw.io object id"),
+  kind: z.enum(C4_NODE_KINDS),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  summary: z.string().optional(),
+  type: z.string().optional().describe("c4Type"),
+  technology: z.string().optional().describe("c4Technology"),
+  instances: z.string().optional().describe("DD only: c4Instances"),
+  specifications: z.string().optional().describe("DD only: c4Specifications"),
+  lane: z.string().optional().describe("Owning subsystem/boundary name"),
+  num: z.string().optional().describe("Element number badge (PRD.C.x.y style)"),
+  pageLink: z.number().int().min(1).max(12).optional(),
+  lifecycle: z.enum(["existing", "new", "changed", "removed", "unknown"]).optional(),
+  evidence: z.enum(["observed", "proposed", "unknown"]).optional(),
+});
+
+const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
+  ref: z.string().min(1).optional(),
+  displayRef: z.string().regex(/^R[0-9A-F]{5,64}$/).optional(),
+  sourceId: z.string().min(1).optional(),
+  from: z.string().min(1),
+  to: z.string().min(1),
+  name: z.string().optional(),
+  technology: z.string().optional(),
+  format: z.string().optional(),
+  route: z.string().optional(),
+  numbers: z.string().optional(),
+  lifecycle: z.enum(["existing", "new", "changed", "removed", "unknown"]).optional(),
+  interaction: z.enum(["sync", "async", "conditional"]).optional(),
+  access: z.object({
+    modes: z.array(z.enum(["R", "W", "proposal", "ask", "deny", "EXEC", "unknown"])).min(1),
+    evidence: z.enum(["observed", "proposed", "unknown"]),
+    restriction: z.string().optional(),
+  }).optional(),
+});
+
+/** Wire contract of the C4-PPR model shared by the `diagram_c4_drawio` tool and the `c4` CLI command. */
+export const c4ModelSchema: z.ZodType<C4Model> = z.object({
+  title: z.string().min(1).describe("Diagram title; becomes the NN-slug.drawio file name"),
+  kind: z.enum(["C2", "DD", "ACL", "FLOW"]),
+  detail: z.enum(["compact", "full"]).optional(),
+  edgeLabels: z.literal("reference").optional(),
+  nodeSizing: z.enum(["catalog", "adaptive"]).optional(),
+  contrastText: z.boolean().optional(),
+  relationshipLayers: z.boolean().optional(),
+  boundaryStyle: z.enum(["header","footer"]).optional(),
+  directBoundaryEndpoints:z.boolean().optional(),
+  boundaryMetadata:z.array(z.object({lane:z.string().min(1),sourceId:z.string().min(1).optional(),name:z.string().optional(),type:z.string().optional(),instances:z.string().optional(),specifications:z.string().optional(),description:z.string().optional()})).optional(),
+  rasterScale: z.enum(["fit","native"]).optional(),
+  quality: z.enum(["strict", "review"]).optional(),
+  layout: z.enum(["columns", "adaptive", "optimized", "corporate"]).optional(),
+  layoutBudget: z.number().int().min(1).max(22).optional(),
+  layoutEngine: z.enum(["native","hybrid"]).optional(),
+  state: z.enum(["AS-IS", "TO-BE", "unknown"]).optional(),
+  nodes: z.array(c4NodeSchema),
+  edges: z.array(c4EdgeSchema),
+  lanes: z.array(z.string().min(1)).optional().describe("Subsystem/boundary names left-to-right; derived from nodes when omitted"),
+  laneParents: z.array(z.object({lane:z.string().min(1),parent:z.string().min(1)})).optional(),
+});
+
+export const c4DocumentSchema: z.ZodType<C4Model | C4Document> = z.union([
+  c4ModelSchema,
+  z.object({title:z.string().min(1), pages:z.array(c4ModelSchema).min(1).max(12)}),
+]);
 
 export interface Runtime {
   config: DiagramConfig;
@@ -116,7 +219,7 @@ async function publishToBrain(runtime: Runtime, dryRun = false): Promise<unknown
     `- Content hash: \`${hash}\``,
     `- Published by ${SERVER_NAME} ${VERSION} on ${new Date().toISOString()}`,
     "",
-    "The .mmd files are the source of truth; PNG/SVG are generated.",
+    "Sources are `.mmd` (mermaid) and `.drawio` (C4-PPR, human-editable); PNG/SVG are generated.",
   ].join("\n");
   const safeBody = redactSecrets(body);
   if (dryRun) {
@@ -191,14 +294,27 @@ export function buildServer(runtime: Runtime): McpServer {
       inputSchema: {
         mermaid: z.string().min(1),
         max_nodes: z.number().int().min(1).max(200).optional(),
+        kind: z
+          .enum(["default", "architecture"])
+          .optional()
+          .describe(
+            "Budget profile: architecture (C2/DD views) allows more nodes/depth and supports requireLegend; default keeps the built-in limits",
+          ),
+        require_legend: z.boolean().optional().describe("architecture kind only: report a warning when no legend is present"),
       },
     },
-    async ({ mermaid, max_nodes }) => {
+    async ({ mermaid, max_nodes, kind, require_legend }) => {
       try {
-        const budget = max_nodes
-          ? { ...DEFAULT_BUDGET, maxNodes: max_nodes, maxNodesHard: Math.max(max_nodes * 2, max_nodes) }
-          : undefined;
-        return ok(lintMermaid(mermaid, budget));
+        const base =
+          kind === "architecture"
+            ? { ...ARCHITECTURE_BUDGET, ...(runtime.config.lint ? { ...runtime.config.lint.architecture } : {}) }
+            : DEFAULT_BUDGET;
+        const budget = {
+          ...base,
+          ...(max_nodes ? { maxNodes: max_nodes, maxNodesHard: Math.max(max_nodes * 2, max_nodes) } : {}),
+          ...(require_legend !== undefined ? { requireLegend: require_legend } : {}),
+        };
+        return ok(lintMermaid(mermaid, budget, kind));
       } catch (error) {
         return fail(error);
       }
@@ -242,6 +358,89 @@ export function buildServer(runtime: Runtime): McpServer {
       }
     },
   );
+
+  server.registerTool(
+    "diagram_c4_drawio",
+    {
+      title: "Generate C4-PPR draw.io",
+      description:
+        "Render a C4 model (persons, systems, components, modules, db/broker, info objects) into the corporate C4-PPR draw.io notation and save it as NN-slug.drawio under docs.dir, recorded in .diagrams.json and the README index. Optional render=true additionally exports NN-slug.drawio.png via the headless viewer. Returns the file path plus node/edge counts.",
+      inputSchema: {
+        model: c4DocumentSchema.describe(
+          "C4 model/document: C2, DD, ACL or FLOW pages. Adaptive layout and strict geometry by default; compact details and explicit access evidence supported",
+        ),
+        render: z.boolean().optional().describe("Also export NN-slug.drawio.png via the headless draw.io viewer (requires Chromium)"),
+        includeMatrix: z.boolean().optional().describe("Return relationship rows, permissions and evidence from the same model"),
+        referenceLabels:z.boolean().optional().describe("Use short presentation-only relationship IDs; returns full registry"),
+        includeRegistry:z.boolean().optional().describe("Return full relationship metadata registry"),
+        renderSvg: z.boolean().optional().describe("Export standalone vector SVG via the audited viewer"),
+        previousXml:z.string().max(8*1024*1024).optional().describe("Read-only native baseline XML for strict incremental layout"),
+      },
+    },
+    async ({ model:input, render, includeMatrix, renderSvg, referenceLabels, includeRegistry, previousXml }) => {
+      try {
+        const model=referenceLabels?("pages" in input?{...input,pages:input.pages.map(withReferenceLabels)}:withReferenceLabels(input)):input;
+        const pages=c4Pages(model);
+        const prepared=await prepareC4Document(model,Boolean(render||previousXml),Boolean(renderSvg),previousXml!==undefined?{previousXml,maxCrossings:8}:{});
+        const saved=await saveDrawioDiagram({dir:runtime.docsDir,title:model.title,drawio:prepared.xml,
+          ...(render?{pngPages:prepared.pages.map(p=>p.png!)}:{}),...(renderSvg?{svgPages:prepared.pages.map(p=>p.svg!)}:{})});
+        const exports=render?prepared.pages.map((p,i)=>({
+          path:join(runtime.docsDir,`${saved.index}-${saved.slug}.drawio${i===0?"":`.page-${i+1}`}.png`),
+          ...p.render!,title:p.title
+        })):[];
+        return ok({
+          path: saved.path,
+          index: saved.index,
+          slug: saved.slug,
+          nodes: pages.reduce((n,p)=>n+p.nodes.length,0),
+          edges: pages.reduce((n,p)=>n+p.edges.length,0),
+          pages: pages.length,
+          quality: prepared.quality,
+          ...(includeMatrix?{relationships:buildRelationshipMatrix(model)}:{}),
+          ...(referenceLabels||includeRegistry?{registry:pages.map(relationshipRegistry)}:{}),
+          ...(renderSvg?{svgPages:prepared.pages.map((p,i)=>({title:p.title,path:join(runtime.docsDir,`${saved.index}-${saved.slug}.drawio${i===0?"":`.page-${i+1}`}.svg`)}))}:{}),
+          ...(exports[0] ? { png: exports[0].path, width: exports[0].width, height: exports[0].height, pngPages: exports } : {}),
+        });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool("diagram_c4_import",{
+    title:"Inspect existing Draw.io XML",
+    description:"Read-only semantic extraction of C4-PPR Draw.io XML, including compressed pages. Returns warnings; incomplete candidates must be reviewed. No external requests or file writes.",
+    inputSchema:{xml:z.string().max(8*1024*1024),includeInventory:z.boolean().optional(),referenceProfile:z.boolean().optional()}
+  },async({xml,includeInventory,referenceProfile})=>{
+    try{
+      const {inventory,...result}=importC4Drawio(xml,Boolean(referenceProfile));
+      return ok({...result,...(includeInventory?{inventory}:{})});
+    }catch(error){return fail(error);}
+  });
+
+  server.registerTool("diagram_c4_split",{
+    title:"Partition a large C4 view",
+    description:"Partition relationships exactly once, retain endpoint context and ACL, return bounded pages and coverage inventory. No file writes.",
+    inputSchema:{model:c4ModelSchema,maxNodes:z.number().int().min(2).max(100).optional(),maxEdges:z.number().int().min(1).max(200).optional(),includeOverview:z.boolean().optional(),contextPacking:z.enum(["separate","affinity"]).optional()}
+  },async({model,maxNodes,maxEdges,includeOverview,contextPacking})=>{
+    try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{}),...(includeOverview!==undefined?{includeOverview}:{}),...(contextPacking!==undefined?{contextPacking}:{})}));}catch(error){return fail(error);}
+  });
+
+  server.registerTool("diagram_c4_views",{
+    title:"Project or aggregate C4 topology",
+    description:"Read-only filtered views (ACL, explicit flow, changes, unknown) or aggregate declared root boundaries. Returns source-index coverage; does not infer permissions.",
+    inputSchema:{model:c4ModelSchema,mode:z.enum(["overview",...viewFilters]),depth:z.number().int().min(1).max(6).optional()}
+  },async({model,mode,depth})=>{
+    try{return ok(mode==="overview"?overviewC4(model,depth):filterC4(model,mode));}catch(error){return fail(error);}
+  });
+
+  server.registerTool("diagram_c4_diff",{
+    title:"Compare two C4 views",
+    description:"Compare matching view kinds by stable node IDs and relationship refs; returns field-level changes and an optional-render lifecycle overlay. No writes.",
+    inputSchema:{before:c4ModelSchema,after:c4ModelSchema}
+  },async({before,after})=>{
+    try{return ok(diffC4(before,after));}catch(error){return fail(error);}
+  });
 
   server.registerTool(
     "schema_tables",

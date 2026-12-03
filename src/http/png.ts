@@ -94,6 +94,7 @@ export function decodePng(buffer: Buffer): RgbaImage {
   const idat: Buffer[] = [];
   let offset = 8;
   let sawEnd = false;
+  let sawHeader = false;
 
   while (offset + 8 <= buffer.length) {
     const length = buffer.readUInt32BE(offset);
@@ -104,11 +105,13 @@ export function decodePng(buffer: Buffer): RgbaImage {
     const data = buffer.subarray(dataStart, dataEnd);
 
     if (type === "IHDR") {
-      if (length !== 13) throw new Error("invalid PNG header");
+      if (length !== 13 || sawHeader || offset !== 8) throw new Error("invalid PNG header");
+      sawHeader=true;
       width = data.readUInt32BE(0);
       height = data.readUInt32BE(4);
       const bitDepth = data[8];
       colorType = data[9] ?? -1;
+      if(!width||!height||width*height>16000000)throw new Error("PNG pixel budget exceeded (16 MP)");
       const interlace = data[12];
       if (bitDepth !== 8) throw new Error("only 8-bit PNG is supported");
       if (colorType !== 2 && colorType !== 6) throw new Error("only RGB/RGBA PNG is supported");
@@ -128,8 +131,9 @@ export function decodePng(buffer: Buffer): RgbaImage {
 
   const channels = colorType === 6 ? 4 : 3;
   const stride = width * channels;
-  const raw = inflateSync(Buffer.concat(idat));
-  if (raw.length < (stride + 1) * height) throw new Error("PNG image data is truncated");
+  const expected=(stride+1)*height;
+  const raw = inflateSync(Buffer.concat(idat),{maxOutputLength:expected});
+  if (raw.length !== expected) throw new Error("PNG image data length mismatch");
 
   const pixels = Buffer.alloc(stride * height);
   let previous = Buffer.alloc(stride);

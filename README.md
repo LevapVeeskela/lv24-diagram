@@ -198,3 +198,48 @@ node dist/src/cli.js doctor
 ## License
 
 Apache-2.0.
+
+
+### Adaptive C4-PPR layout and access metadata
+
+The default searches a bounded set of deterministic layout candidates; explicit `adaptive` or `columns` selects one strategy, not weaker routing safety. Set `state: "AS-IS" | "TO-BE" | "unknown"` explicitly. Nodes accept lifecycle and evidence; edges accept `access: { modes: ["R", "ask"], evidence: "proposed", restriction: "Human approval" }` and `interaction: "conditional"`. Access labels describe policy, not a permission boundary. Use separate credentials and filesystem/API ACLs to enforce restrictions. Keep private reference diagrams outside public repositories.
+
+For multi-view documents supply `{ "title": "Architecture", "pages": [ ... ] }` (1–12 C2/DD/ACL/FLOW models). CLI and MCP save one editable .drawio; subsequent PNGs use a `.page-N` suffix. The manifest links the first PNG. The human-only Confluence CLI fails closed on authentication redirects, malformed REST responses and unconfirmed uploads.
+
+Use `detail: "compact"` with optional node `summary` and edge `ref` to keep diagrams readable; full descriptions and restrictions remain in object metadata. `quality: "strict"` is default: estimated label conflicts reject generation, and PNG export checks actual viewer geometry (routes, text, labels, shared segments, cell counts). `quality: "review"` permits flagged drafts, not acceptance. With no PNG, only pre-render checks apply. See [quality acceptance and development plan](docs/c4-quality.md).
+
+The optimizer ranks length, bends, crossings, shared segments, area and aspect ratio; PNG export compares up to three shortlisted rendered candidates including the baseline when available. Use `layoutBudget` (1–12), `laneParents` for nested boundaries, `--matrix relationships.csv` in CLI or `includeMatrix: true` in MCP. See [quality and benchmark details](docs/c4-quality.md).
+
+### Import and compare C4 views
+
+`c4-import --in existing.drawio --out report.json --model model.json` extracts supported C4 metadata from plain or compressed pages without rendering. Review inferred/loss warnings; partial model export requires `--allow-partial`. The report retains original cell inventory, not a pixel-identical regenerated layout. `c4-diff --before before.json --after after.json --out diff.json --model overlay.json` compares stable IDs and relationship refs, including ACL changes; use explicit page numbers for multi-page input. MCP equivalents: `diagram_c4_import`, `diagram_c4_diff`. See [quality and interchange contract](docs/c4-quality.md).
+
+### Hybrid layout, vector export and large models
+
+Use `layoutEngine: "hybrid"` to opt into bounded ELK placement candidates in CLI/MCP; native routing and strict quality checks remain mandatory. Export standalone vector SVG with `c4 --svg architecture.svg` or MCP `renderSvg: true`. `visual-diff` compares PNG baselines without resizing; `c4-split` / `diagram_c4_split` partition large models while reporting coverage and repeated context nodes. See [quality limits and examples](docs/c4-quality.md).
+
+Partition search now minimizes page count and repeated endpoints relative to its baseline. Use `c4-split --overview` / MCP `includeOverview: true` for optional indexed volumes with internal page links. Set `nodeSizing: "adaptive"` for bounded expansion of long labels, retaining the actual geometry gate. See [production roadmap](docs/production-roadmap.md) for release criteria and known gaps.
+
+### Visual acceptance and read-only reference import
+
+Use `contrastText: true` and `rasterScale: "native"` for improved contrast and full-scale PNG subject to a bounded viewport. Quality reports include canvas clipping, font size, contrast and standalone SVG text checks. `c4-views` / `diagram_c4_views` provide aggregate topology and filtered views with source coverage. The explicit `confluence-read` CLI reads page storage or an exact attachment with `CONFLUENCE_TOKEN`; it never follows redirects or mutates Confluence. See [quality limits](docs/c4-quality.md) and [production roadmap](docs/production-roadmap.md).
+
+### Quality-aware partitioning and reference profiles
+
+`c4-refine` uses actual render results and a bounded crossing threshold to subdivide dense views. `relationshipLayers: true` enables native visibility layers. `boundaryStyle: "footer"` enables reference-inspired dashed boundaries. `c4-import --reference-profile --allow-partial` extracts a conservative structural projection with source-cell coverage, native annotation and stencil equivalents, boundary metadata and direct boundary connections; unsupported semantics remain in inventory, and no ACL is inferred. See [quality contract](docs/c4-quality.md).
+
+For dense views, `c4-refine --pack-context --verify-svg --verify-round-trip` combines context-aware packing with actual render and semantic acceptance checks. Unresolved source connections are reported separately; the importer does not infer absent endpoints or access rights.
+
+Experimental `layout: "corporate"` uses hierarchy-aware packing and source-edge affinity without shrinking catalog text or relaxing geometry checks. `c4-views --mode overview --depth N` controls the declared-boundary aggregation level. Dense monolithic views may still require refinement.
+
+For bounded negotiated routing, soft port reservations and alternative label allocation in the experimental corporate profile, use `layout: "corporate", layoutBudget: 10`. Advanced variants are limited to views with at most 80 relationships. They do not bypass strict geometry or semantic validation.
+
+The quality report includes advisory `labelAssociation` metrics. Corporate `layoutBudget: 12` includes experimental soft routing tracks and a separate label-association-aware placement candidate.
+
+Experimental corporate `layoutBudget: 22` adds soft finite channel allocation and sampled rendered Pareto tradeoffs. Capacity variants can attempt up to 160 relationships within the node limit; successful rendering is not guaranteed.
+
+Use `c4 --reference-labels --registry registry.json` for short display-only relationship identifiers, or `c4-refine --reference-labels --try-single --fallback-budget 3 --verify-svg --verify-round-trip` for a single-first audited paginated fallback. Original semantic metadata is retained.
+
+Use `c4 --in target.json --previous baseline.drawio --out target.drawio` for audited single-page incremental native placement, unchanged-route geometry reuse and normal layout fallback. The baseline is read-only.
+
+Incremental layout also matches unique native document pages by kind/title, attempts bounded boundary growth, and reports route/boundary and semantic evolution metrics. MCP accepts `previousXml`. Ambiguous and navigation-dependent pages use normal layout.

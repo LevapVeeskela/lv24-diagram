@@ -1,6 +1,6 @@
 {
   "name": "lv24-diagram",
-  "version": "0.2.1",
+  "version": "0.4.0",
   "mcpName": "io.github.LevapVeeskela/lv24-diagram",
   "description": "Architecture-as-code MCP: Mermaid render/lint, ER diagrams from a live schema, repository architecture scan, draw.io bridge",
   "license": "Apache-2.0",
@@ -13,6 +13,7 @@
   },
   "files": [
     "dist",
+    "assets/drawio",
     "!dist/test",
     "README.md",
     "README.ru.md",
@@ -38,14 +39,17 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "doctor": "node dist/src/cli.js doctor"
+    "doctor": "node dist/src/cli.js doctor",
+    "smoke:installed": "node scripts/installed-smoke.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "elkjs": "0.12.2",
     "mermaid-isomorphic": "3.1.0",
     "pg": "8.23.1",
     "playwright": "1.65.1",
     "redis": "6.4.0",
+    "saxes": "6.0.0",
     "swagger-ui-dist": "5.36.0",
     "yaml": "2.9.1",
     "zod": "4.6.7"
