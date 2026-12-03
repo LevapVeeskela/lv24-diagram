@@ -21,6 +21,9 @@ import { placeEdgeLabel, routeOrthogonal, segmentHitsRect, type Point, type Rect
 import { contrastRatio } from "./render-quality.js";
 import type { ExternalPlacement } from "./elk-placement.js";
 import { hierarchyPlacement, type HierarchyOptions } from "./hierarchy-placement.js";
+import { negotiateRoutes, type RouteEntry } from "./route-negotiation.js";
+import { reservePorts } from "./port-reservation.js";
+import { allocateLabels } from "./global-labels.js";
 import { orderBoundaries } from "./graph-order.js";
 import { measureLayout, type LayoutMetrics } from "./layout-metrics.js";
 import type { C4Document, C4Edge, C4Model, C4Node, Lifecycle } from "./c4ppr-types.js";
@@ -301,6 +304,8 @@ interface LayoutVariant {
   routeOrder?: "reverse" | "longest";
   placement?: ExternalPlacement;
   hierarchy?:HierarchyOptions;
+  negotiate?:boolean;
+  reservePorts?:boolean;
 }
 export interface C4LayoutCandidate {
   xml: string;
@@ -335,7 +340,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   }
   emitLanes(model,plan, lines);
   emitNodes(model, plan, lines);
-  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false);
+  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
@@ -358,7 +363,11 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
     {name:"corporate-tall",hierarchy:{aspect:.75,gap:100,order:"affinity"},routeOrder:"longest",crossingPenalty:150},
     {name:"corporate-source",hierarchy:{aspect:1.2,gap:100,order:"source"},routeOrder:"longest",crossingPenalty:100},
     {name:"corporate-compact",hierarchy:{aspect:1.2,gap:68,order:"affinity"},routeOrder:"longest",crossingPenalty:100},
-    {name:"corporate-disjoint",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,avoidShared:true}
+    {name:"corporate-disjoint",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,avoidShared:true},
+    {name:"corporate-negotiated",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true},
+    {name:"corporate-negotiated-wide",hierarchy:{aspect:1.8,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true},
+    {name:"corporate-reserved",hierarchy:{aspect:1.2,gap:120,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,reservePorts:true},
+    {name:"corporate-reserved-wide",hierarchy:{aspect:1.8,gap:160,order:"affinity"},routeOrder:"longest",crossingPenalty:350,negotiate:true,reservePorts:true}
   ]:[BASE_VARIANT];
   if(!corporate&&model.layout!=="columns"&&model.layout!=="adaptive"&&model.edges.length>0){
     variants.push({name:"degree",order:"degree"},{name:"flow",order:"flow"},
@@ -377,6 +386,7 @@ export function buildC4Candidates(model:C4PprModel, allowEmpty=false): { candida
       {name:"compact-context-3",nodeColumns:3,groupColumns:3,childColumns:3,gap:100},
       {name:"compact-context-4",nodeColumns:4,groupColumns:4,childColumns:4,gap:100});
   }
+  if(corporate&&model.edges.length>80)variants.splice(6);
   const automatic=corporate?Math.min(variants.length,model.nodes.length>80?3:6):model.nodes.length<=30&&model.edges.length<=60?(model.edges.length>=18?12:8):model.nodes.length<=80&&model.edges.length<=120?3:1;
   const budget=Math.min(variants.length,model.layoutBudget??automatic);
   const candidates:C4LayoutCandidate[]=[];
@@ -870,7 +880,7 @@ export function relationshipLayerKey(edge:C4Edge):number{
 function relationshipLayerName(key:number):string{
   return [key&1?"ACL":"",key&2?"FLOW":"",key&4?"Changes":""].filter(Boolean).join(" + ")||"Other relationships";
 }
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false): LayoutMetrics {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false): LayoutMetrics {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=nodeDimensions(model,cell.node);
@@ -921,24 +931,55 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
   };
   if(routeOrder==="reverse")indices.reverse();
   else if(routeOrder==="longest")indices.sort((a,b)=>distance(b)-distance(a));
-  const routes=new Map<number,{route:NonNullable<ReturnType<typeof routeOrthogonal>>;path:Point[]}>();
-  for(const index of indices){
+  const reservations=reserve&&model.edges.length<=80?reservePorts(indices.map(index=>{
+    const e=model.edges[index]!;
+    return {index,from:e.from,to:e.to,source:terminal(e.from,e.to),target:terminal(e.to,e.from)};
+  })):undefined;
+  const routes=new Map<number,RouteEntry>();
+  const routeOne=(index:number,others:Point[][],disjoint:boolean):RouteEntry|undefined=>{
+
     const edge=model.edges[index]!;
     const source=terminal(edge.from,edge.to), target=edge.from===edge.to?source:terminal(edge.to,edge.from);
-    const route=routeOrthogonal(source,target,obstacles,used,crossingPenalty,avoidShared);
-    if(!route) throw new C4PprError(`cannot route edge #${index} without crossing a node`);
+    const route=routeOrthogonal(source,target,obstacles,others,crossingPenalty,disjoint,reservations?.get(index));
+    if(!route)return undefined;
     const path=[{x:source.x+source.w*route.exit.x,y:source.y+source.h*route.exit.y},...route.points,
       {x:target.x+target.w*route.entry.x,y:target.y+target.h*route.entry.y}];
     for (let i=1;i<path.length;i++) {
       if (obstacles.some(rect => segmentHitsRect(path[i-1]!,path[i]!,rect))) {
-        throw new C4PprError(`edge #${index+1} intersects a node or boundary title`);
+        return undefined;
       }
     }
-    used.push(path);
-    routes.set(index,{route,path});
+    return {route,path};
+  };
+  for(const index of indices){
+    const entry=routeOne(index,used,avoidShared);
+    if(!entry)throw new C4PprError("cannot route edge #"+index+" without crossing a node");
+    used.push(entry.path);routes.set(index,entry);
+  }
+  // Bound the optional expensive search; large graphs retain the existing
+  // deterministic route order. Never relax obstacle clearance.
+  const global=negotiate&&model.edges.length<=80;
+  if(global){
+    negotiateRoutes(routes,routeOne);
+    used.splice(0,used.length,...[...routes.values()].map(r=>r.path));
   }
   const labelObstacles = [...obstacles,{x:plan.legendX,y:TOP_PAD,w:LEGEND_WIDTH,h:plan.legendBottom-TOP_PAD}];
   const pageBounds = {x:0,y:0,w:plan.pageWidth,h:plan.pageHeight};
+  const labelSize=(edge:C4Edge)=>{
+    const access=edge.access,compact=model.detail==="compact",heading=edge.numbers!==undefined?edge.numbers:edge.name;
+    const parts = [edge.name, [edge.technology,edge.format].filter(Boolean).join(": "), edge.route, edge.numbers,
+      access ? access.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / ")+" · "+access.evidence : undefined, access?.restriction].filter((v):v is string=>Boolean(v));
+    const textLines=(compact ? [heading, access ? access.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / ")+" · "+access.evidence : undefined].filter((v):v is string=>Boolean(v)) : parts).flatMap(v=>v.split("\n"));
+    if(edge.ref) {
+      if(textLines.length) textLines[0]=edge.ref+" "+textLines[0];
+      else textLines.push(edge.ref);
+    }
+    return textLines.length?{w:Math.max(32,...textLines.map(line=>line.length*6.8+16)),h:Math.max(22,textLines.length*15+10)}:undefined;
+  };
+  const globalLabels=global?allocateLabels(model.edges.flatMap((e,index)=>{
+    const size=labelSize(e);
+    return size? [{index,size,path:routes.get(index)!.path}]:[];
+  }),labelObstacles,used,pageBounds):undefined;
   for (const [index, edge] of model.edges.entries()) {
     const kind = edge.numbers !== undefined ? "flow" : "call";
     const stroke = C4PPR_STYLES.lifecycle[edge.lifecycle ?? "existing"];
@@ -968,16 +1009,9 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
     const heading = kind === "flow" ? edge.numbers : edge.name;
     const label = (edge.ref ? "<b>%c4Ref%</b> " : "") + (compact ? (heading ? (kind === "flow" ? "<b>%c4Numbers%</b>" : "<b>%c4Name%</b>") : "") : edgeLabel(kind, edge)) +
       (access ? "<div><b>%c4Access%</b> · %c4Evidence%</div>" + (compact ? "" : "<div>%c4Restriction%</div>") : "");
-    const parts = [edge.name, [edge.technology,edge.format].filter(Boolean).join(": "), edge.route, edge.numbers,
-      access ? access.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / ")+" · "+access.evidence : undefined, access?.restriction].filter((v):v is string=>Boolean(v));
-    const textLines=(compact ? [heading, access ? access.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / ")+" · "+access.evidence : undefined].filter((v):v is string=>Boolean(v)) : parts).flatMap(v=>v.split("\n"));
-    if(edge.ref) {
-      if(textLines.length) textLines[0]=edge.ref+" "+textLines[0];
-      else textLines.push(edge.ref);
-    }
-    const size={w:Math.max(32,...textLines.map(line=>line.length*6.8+16)),h:Math.max(22,textLines.length*15+10)};
+    const size=labelSize(edge);
     const path=routes.get(index)?.path;
-    const placement=path && textLines.length ? placeEdgeLabel(path,size,labelObstacles,used.filter(p=>p!==path),pageBounds) : undefined;
+    const placement=globalLabels?.get(index)??(path&&size?placeEdgeLabel(path,size,labelObstacles,used.filter(p=>p!==path),pageBounds):undefined);
     if (placement?.crowded && model.quality !== "review") throw new C4PprError(`edge #${index+1} label has no clear estimated placement; split the view or shorten the label`);
     if(placement) labelObstacles.push(placement.box);
     const display=safeLabel(label,{...Object.fromEntries(Object.keys(EDGE_ATTR_FIELD).map(k=>[k,edgeAttrValue(edge,k)])),c4Ref:edge.ref,c4Access:access?.modes.map(m=>m==="proposal"?"W: proposal":m).join(" / "),c4Evidence:access?.evidence,c4Restriction:access?.restriction});

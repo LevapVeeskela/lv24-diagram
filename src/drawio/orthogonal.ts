@@ -31,20 +31,22 @@ function compact(points: Point[]): Point[] {
   }
   return out;
 }
-function ports(r: Rect,dense=false) {
-  const fractions = r.ports ?? [
+export function portFractions(r:Rect,dense=false):readonly Point[]{
+  return r.ports ?? [
     {x:1,y:.5},{x:0,y:.5},{x:.5,y:1},{x:.5,y:0},
     ...(dense?[.125,.25,.375,.625,.75,.875]:[.25,.75]).flatMap(p=>[{x:1,y:p},{x:0,y:p},{x:p,y:1},{x:p,y:0}])
   ];
-  return fractions.map(f => ({
+}
+function ports(r:Rect,dense=false){
+  return portFractions(r,dense).map(f => ({
     fraction:f, point:{x:r.x+r.w*f.x,y:r.y+r.h*f.y},
     outer:{x:r.x+r.w*f.x+(f.x===0?-PAD:f.x===1?PAD:0)*(r.inward?-1:1),y:r.y+r.h*f.y+(f.y===0?-PAD:f.y===1?PAD:0)*(r.inward?-1:1)}
   }));
 }
 /** Routes use a rectangular visibility grid and A*; no segment may penetrate any node. */
-export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = [], crossingPenalty=0,avoidShared=false): RoutedEdge | undefined {
+export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly Rect[], used: readonly Point[][] = [], crossingPenalty=0,avoidShared=false,preferred?:{source:Point;target:Point}): RoutedEdge | undefined {
   const padded = obstacles.map(r=>({x:r.x-PAD,y:r.y-PAD,w:r.w+2*PAD,h:r.h+2*PAD}));
-  const validPorts = (rect: Rect) => ports(rect,avoidShared).filter(p =>
+  const validPorts = (rect: Rect) => ports(rect,avoidShared||Boolean(preferred)).filter(p =>
     obstacles.every((r,i)=>r===rect || (!segmentHitsRect(p.point,p.outer,r) &&
       !(p.outer.x>padded[i]!.x && p.outer.x<padded[i]!.x+padded[i]!.w &&
         p.outer.y>padded[i]!.y && p.outer.y<padded[i]!.y+padded[i]!.h))));
@@ -102,7 +104,8 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
     for(const key of new Set([portKey(path[0]!),portKey(path[path.length-1]!)]))portUse.set(key,(portUse.get(key)??0)+240);
   }
   const portPenalty=(p:Point)=>portUse.get(portKey(p))??0;
-  const targetCosts=tp.map(t=>portPenalty(t.point));
+  const preference=(p:Point,expected:Point|undefined)=>expected&&!same(p,expected)?240:0;
+  const targetCosts=tp.map(t=>portPenalty(t.point)+preference(t.fraction,preferred?.target));
   const heuristicCache=new Float64Array(xs.length*ys.length).fill(-1);
   const heuristic=(i:number)=>{
     if(heuristicCache[i]!>=0)return heuristicCache[i]!;
@@ -112,21 +115,28 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
     heuristicCache[i]=best;return best;
   };
   const best=new Map<number,number>();
+  let goal:{state:State;end:typeof tp[number];cost:number}|undefined;
   const offer=(s:State)=>{const key=s.i*3+s.dir;if((best.get(key)??Infinity)<=s.g)return;best.set(key,s.g);push(s);};
   sp.forEach((p,start)=>{
     if(avoidShared&&occupied(p.point,p.outer))return;
-    const g=portPenalty(p.point)+occupied(p.point,p.outer)*500;
+    const g=portPenalty(p.point)+occupied(p.point,p.outer)*500+preference(p.fraction,preferred?.source);
     offer({i:index(p.outer),dir:2,g,f:g+heuristic(index(p.outer)),start});
   });
   while(heap.length){
     const s=pop(); if(best.get(s.i*3+s.dir)!==s.g)continue;
+    if(preferred&&goal&&s.f>=goal.cost)break;
     const a=point(s.i), end=targets.get(s.i);
     if(end && (!avoidShared||!occupied(end.outer,end.point)) && !(source===target && same(sp[s.start]!.outer,end.outer))){
+      if(preferred){
+        const cost=s.g+portPenalty(end.point)+preference(end.fraction,preferred.target)+occupied(end.outer,end.point)*500;
+        if(!goal||cost<goal.cost)goal={state:s,end,cost};
+      }else{
       const chain:Point[]=[];for(let p:State|undefined=s;p;p=p.prev)chain.push(point(p.i));
       const start=sp[s.start]!;
       const all=compact([start.point,...chain.reverse(),end.point]);
       let total=0,max=0,mid=0;for(let i=1;i<all.length;i++){const d=length(all[i-1]!,all[i]!);if(d>max){max=d;mid=total+d/2;}total+=d;}
       return {points:all.slice(1,-1),exit:start.fraction,entry:end.fraction,labelX:total?2*mid/total-1:0};
+      }
     }
     const col=s.i%width,row=Math.floor(s.i/width);
     for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]] as const){
@@ -136,6 +146,14 @@ export function routeOrthogonal(source: Rect, target: Rect, obstacles: readonly 
       const g=s.g+length(a,b)+(s.dir!==2&&s.dir!==dir?32:0)+occupied(a,b)*500+crossings(a,b)*crossingPenalty;
       offer({i,dir,g,f:g+heuristic(i),start:s.start,prev:s});
     }
+  }
+  if(goal){
+    const {state,end}=goal,chain:Point[]=[];
+    for(let p:State|undefined=state;p;p=p.prev)chain.push(point(p.i));
+    const start=sp[state.start]!,all=compact([start.point,...chain.reverse(),end.point]);
+    let total=0,max=0,mid=0;
+    for(let i=1;i<all.length;i++){const d=length(all[i-1]!,all[i]!);if(d>max){max=d;mid=total+d/2;}total+=d;}
+    return {points:all.slice(1,-1),exit:start.fraction,entry:end.fraction,labelX:total?2*mid/total-1:0};
   }
   return undefined;
 }
@@ -155,11 +173,9 @@ export function overlapArea(a: Rect, b: Rect): number {
 /** Select a deterministic label anchor and bounded offset, avoiding shapes and previous labels.
  * Width/height are estimates; a crowded result explicitly records that manual review is needed.
  */
-export function placeEdgeLabel(path: readonly Point[], size: {w:number; h:number}, blocked: readonly Rect[], otherPaths: readonly Point[][] = [], bounds?: Rect): LabelPlacement {
+function* labelCandidates(path: readonly Point[], size: {w:number; h:number}, blocked: readonly Rect[], otherPaths: readonly Point[][] = [], bounds?: Rect):Generator<{placement:LabelPlacement;score:number}> {
   const segments=path.slice(1).map((b,i)=>({a:path[i]!,b,length:length(path[i]!,b)})).filter(s=>s.length>0);
   const total=segments.reduce((n,s)=>n+s.length,0);
-  let best: LabelPlacement | undefined;
-  let bestScore=Infinity;
   let walked=0;
   for(const s of segments){
     const horizontal=s.a.y===s.b.y;
@@ -175,14 +191,25 @@ export function placeEdgeLabel(path: readonly Point[], size: {w:number; h:number
         const rel=total?2*(walked+s.length*f)/total-1:0;
         // Hard preference for clearance; then other-edge crossings, displacement and endpoint distance.
         const score=(occupied>0||crossings>0?1e9:0)+occupied*1000+crossings*100+Math.abs(shift)*1.1+Math.abs(rel)*20+60/(s.length+1);
-        if(score<bestScore){
-          bestScore=score;
-          best={relativeX:rel,offset,box,crowded:occupied>0||crossings>0};
-        }
+        yield {score,placement:{relativeX:rel,offset,box,crowded:occupied>0||crossings>0}};
       }
     }
     walked+=s.length;
   }
+}
+export function placeEdgeLabel(path: readonly Point[], size: {w:number; h:number}, blocked: readonly Rect[], otherPaths: readonly Point[][] = [], bounds?: Rect): LabelPlacement {
+  let best:LabelPlacement|undefined,bestScore=Infinity;
+  for(const c of labelCandidates(path,size,blocked,otherPaths,bounds))if(c.score<bestScore){best=c.placement;bestScore=c.score;}
   const p=path[0]??{x:0,y:0};
   return best??{relativeX:0,offset:{x:0,y:0},box:{x:p.x-size.w/2,y:p.y-size.h/2,...size},crowded:true};
+}
+/** Individually valid, spatially diversified alternatives for bounded CSP. */
+export function clearLabelChoices(path:Point[],size:{w:number;h:number},blocked:Rect[],otherPaths:Point[][],bounds:Rect,limit=24):LabelPlacement[]{
+  const all=[...labelCandidates(path,size,blocked,otherPaths,bounds)].filter(c=>!c.placement.crowded).sort((a,b)=>a.score-b.score);
+  const chosen:LabelPlacement[]=[];
+  for(const {placement:p} of all){
+    if(chosen.every(q=>overlapArea(q.box,p.box)<p.box.w*p.box.h*.75))chosen.push(p);
+    if(chosen.length>=limit)break;
+  }
+  return chosen;
 }

@@ -223,3 +223,5 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 
 - Index obstacle-grid segments and cache routing heuristics; add experimental hierarchy-aware corporate placement.
 - Add overview depth and retain aggregate relationship identities in sourceId with shorter visible count labels.
+
+- Add bounded conflict-negotiated orthogonal routes, soft terminal reservations and multi-order label allocation with capped constraint-search fallback in the experimental corporate profile.

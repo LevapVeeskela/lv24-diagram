@@ -231,3 +231,5 @@ Use `contrastText: true` and `rasterScale: "native"` for improved contrast and f
 For dense views, `c4-refine --pack-context --verify-svg --verify-round-trip` combines context-aware packing with actual render and semantic acceptance checks. Unresolved source connections are reported separately; the importer does not infer absent endpoints or access rights.
 
 Experimental `layout: "corporate"` uses hierarchy-aware packing and source-edge affinity without shrinking catalog text or relaxing geometry checks. `c4-views --mode overview --depth N` controls the declared-boundary aggregation level. Dense monolithic views may still require refinement.
+
+For bounded negotiated routing, soft port reservations and alternative label allocation in the experimental corporate profile, use `layout: "corporate", layoutBudget: 10`. Advanced variants are limited to views with at most 80 relationships. They do not bypass strict geometry or semantic validation.

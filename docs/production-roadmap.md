@@ -73,3 +73,11 @@ Remaining: exact direct boundary-endpoint representation without proxies, faithf
 - Six private source-derived sample pages passed actual strict PNG/SVG and semantic round-trip checks using the new native profile; maximum two crossings. This is not a full rerender of V12.
 - Added multi-depth declared-boundary overviews and short aggregate labels with stable source IDs. One of six private overview levels passed geometry and round-trip after the label change, with nine crossings (target eight not reached); five rejected. All original relationships remain accounted for by the overview inventories, not necessarily rendered. V12 verified partitioned volumes remain the acceptance baseline.
 - Remaining: scalable congestion-aware routing and label allocation, high-density monolithic layout, stable incremental placement, visual human acceptance, live authorized Confluence and desktop navigation checks; final CI and merge/release.
+
+## Progress checkpoint (V14)
+
+- Prior commit 83d4fdc CI passed Windows and Ubuntu.
+- Added bounded route negotiation, global multi-order label allocation, soft terminal reservations and MRV constraint-search fallback. Opt-in corporate candidates, budget 7–10; advanced search capped at 80 relationships. Existing default search retained.
+- Local full suite 162 passed, zero skipped; installed package smoke passed.
+- Final private benchmark: 7/12 strict PNG/SVG and semantic round-trip passes, all seven within eight crossings. All six sampled detailed pages have zero crossings (previous maximum two). Root DD aggregate view improved from nine to two crossings, at the same estimated 1240 × 680 canvas. Five deeper/denser aggregate views remain rejected. Soft reservations and label constraint search produced no additional accepted overview in this corpus; runtime increased. No monolithic acceptance claim. Previous 32-page V12 artifacts remain intact.
+- Visual inspection of the accepted root DD overview found some labels displaced far from their own paths; geometry clearance alone is not enough. Next: own-route label association metrics, congestion-aware routing channels and bounded spatial decomposition, true global placement/routing co-optimization, incremental placement. Human acceptance and live authorized Confluence/desktop checks remain open. Final CI and release pending.
