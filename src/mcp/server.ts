@@ -374,13 +374,14 @@ export function buildServer(runtime: Runtime): McpServer {
         referenceLabels:z.boolean().optional().describe("Use short presentation-only relationship IDs; returns full registry"),
         includeRegistry:z.boolean().optional().describe("Return full relationship metadata registry"),
         renderSvg: z.boolean().optional().describe("Export standalone vector SVG via the audited viewer"),
+        previousXml:z.string().max(8*1024*1024).optional().describe("Read-only native baseline XML for strict incremental layout"),
       },
     },
-    async ({ model:input, render, includeMatrix, renderSvg, referenceLabels, includeRegistry }) => {
+    async ({ model:input, render, includeMatrix, renderSvg, referenceLabels, includeRegistry, previousXml }) => {
       try {
         const model=referenceLabels?("pages" in input?{...input,pages:input.pages.map(withReferenceLabels)}:withReferenceLabels(input)):input;
         const pages=c4Pages(model);
-        const prepared=await prepareC4Document(model,Boolean(render),Boolean(renderSvg));
+        const prepared=await prepareC4Document(model,Boolean(render||previousXml),Boolean(renderSvg),previousXml!==undefined?{previousXml,maxCrossings:8}:{});
         const saved=await saveDrawioDiagram({dir:runtime.docsDir,title:model.title,drawio:prepared.xml,
           ...(render?{pngPages:prepared.pages.map(p=>p.png!)}:{}),...(renderSvg?{svgPages:prepared.pages.map(p=>p.svg!)}:{})});
         const exports=render?prepared.pages.map((p,i)=>({

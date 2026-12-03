@@ -241,3 +241,5 @@ Experimental corporate `layoutBudget: 22` adds soft finite channel allocation an
 Use `c4 --reference-labels --registry registry.json` for short display-only relationship identifiers, or `c4-refine --reference-labels --try-single --fallback-budget 3 --verify-svg --verify-round-trip` for a single-first audited paginated fallback. Original semantic metadata is retained.
 
 Use `c4 --in target.json --previous baseline.drawio --out target.drawio` for audited single-page incremental native placement, unchanged-route geometry reuse and normal layout fallback. The baseline is read-only.
+
+Incremental layout also matches unique native document pages by kind/title, attempts bounded boundary growth, and reports route/boundary and semantic evolution metrics. MCP accepts `previousXml`. Ambiguous and navigation-dependent pages use normal layout.

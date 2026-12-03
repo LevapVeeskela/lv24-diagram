@@ -43,7 +43,7 @@ export function readNativePlacement(xml:string){
  }
  return {model,placement};
 }
-export function incrementalPlacement(before:ReturnType<typeof readNativePlacement>,after:C4Model):ExternalPlacement{
+export function incrementalPlacement(before:ReturnType<typeof readNativePlacement>,after:C4Model,allowGrowth=false):ExternalPlacement{
  validateModel(after);
  const old=before.model,prev=before.placement;
  if(old.kind!==after.kind||old.boundaryStyle!==after.boundaryStyle&&((old.boundaryStyle??"header")!==(after.boundaryStyle??"header")))throw new Error("incompatible baseline view or boundary style");
@@ -82,6 +82,34 @@ export function incrementalPlacement(before:ReturnType<typeof readNativePlacemen
   const valid=candidates.filter(p=>inside(p,n)&&occupied.every(q=>!overlaps(p,q,40)));
   const anchor=prev.nodes[n.id]??{x:40,y:80};
   valid.sort((a,b)=>Math.abs(a.x-anchor.x)+Math.abs(a.y-anchor.y)-Math.abs(b.x-anchor.x)-Math.abs(b.y-anchor.y));
+  if(!valid.length&&allowGrowth&&lane&&n.lane){
+   const base=Object.fromEntries(Object.entries(result.lanes).map(([k,v])=>[k,{...v}]));
+   const restore=()=>{for(const [k,v] of Object.entries(base))result.lanes[k]={...v};};
+   // Bottom/right growth only: never translate an existing boundary.
+   for(const direction of ["bottom","right"] as const){
+    restore();
+    const b=result.lanes[n.lane]!,caption=boundaryCaptionHeight(after,n.lane,b.w);
+    const p:Rect=direction==="bottom"?{x:b.x+32,y:b.y+b.h+48,...size}:{x:b.x+b.w+48,y:b.y+Math.max(80,caption+32),...size};
+    let child=p,key:string|undefined=n.lane;
+    while(key){
+     const box=result.lanes[key]!,cap=boundaryCaptionHeight(after,key,box.w);
+     box.w=Math.max(box.w,child.x+child.w+32-box.x);
+     box.h=Math.max(box.h,child.y+child.h+Math.max(48,after.boundaryStyle==="footer"?cap+24:0)-box.y);
+     child=box;key=pa.get(key);
+    }
+    const siblingClear=ns.every((l,i)=>ns.slice(i+1).every(k=>pa.get(l)!==pa.get(k)||!overlaps(result.lanes[l]!,result.lanes[k]!,16)));
+    const rootClear=target.filter(v=>!v.lane&&result.nodes[v.id]).every(v=>inside(result.nodes[v.id]!,v));
+    const childrenClear=ns.every(l=>{
+     const parent=pa.get(l);if(!parent)return true;
+     const b=result.lanes[parent]!,q=result.lanes[l]!,cap=boundaryCaptionHeight(after,parent,b.w);
+     return q.x>=b.x+16&&q.y>=b.y+(after.boundaryStyle==="footer"?16:Math.max(16,cap+16))&&q.x+q.w<=b.x+b.w-16&&q.y+q.h<=b.y+b.h-(after.boundaryStyle==="footer"?Math.max(16,cap+16):16);
+    });
+    if(siblingClear&&rootClear&&childrenClear&&inside(p,n)&&occupied.every(q=>!overlaps(p,q,40))&&target.every(v=>!result.nodes[v.id]||inside(result.nodes[v.id]!,v))){
+     valid.push(p);break;
+    }
+    restore();
+   }
+  }
   if(!valid.length)throw new Error("no free slot in existing boundary; full layout required");
   result.nodes[n.id]=valid[0]!;
  }
@@ -154,4 +182,23 @@ export function reuseUnchangedRoutes(before:ReturnType<typeof readNativePlacemen
   }catch{/* unsupported numeric geometry stays newly routed */}
  }
  return {xml:result,reused};
+}
+
+/** Match only unambiguous native page identities. Navigation pages are not
+ * detached from their document because their links are document-relative. */
+export function nativeBaselinePages(xml:string){
+ const full=importC4Drawio(xml);
+ if(!full.complete||!/^\s*<mxfile host="lv24-diagram"/.test(xml))throw new Error("incremental baseline must be complete native XML");
+ const parts=[...xml.matchAll(/^  <diagram [^\r\n]*>[\s\S]*?^  <\/diagram>\r?$/gm)].map(m=>m[0]!);
+ if(parts.length!==full.document.pages.length)throw new Error("unsupported native page serialization");
+ return full.document.pages.map((model,i)=>{
+  const standalone='<mxfile host="lv24-diagram">\n'+parts[i]!.replace(/id="c4-ppr-\d+"/,'id="c4-ppr"')+'\n</mxfile>';
+  return {model,xml:standalone};
+ });
+}
+export function matchBaselinePage(pages:ReturnType<typeof nativeBaselinePages>,target:C4Model,singleTarget:boolean){
+ if(target.nodes.some(n=>n.pageLink!==undefined))return undefined;
+ const matches=pages.filter(p=>p.model.kind===target.kind&&(singleTarget&&pages.length===1||p.model.title===target.title));
+ if(matches.length!==1||matches[0]!.model.nodes.some(n=>n.pageLink!==undefined))return undefined;
+ return matches[0];
 }

@@ -6,7 +6,8 @@ import { elkPlacement } from "./elk-placement.js";
 import type { C4Document, C4Model } from "./c4ppr-types.js";
 import { renderDrawioPng, RenderedGeometryRejected, type DrawioRenderOptions, type DrawioRenderedPng } from "./render.js";
 
-import {readNativePlacement,incrementalPlacement,placementStability,reuseUnchangedRoutes} from "./incremental-placement.js";
+import {readNativePlacement,incrementalPlacement,placementStability,reuseUnchangedRoutes,nativeBaselinePages,matchBaselinePage} from "./incremental-placement.js";
+import {architectureEvolution} from "./architecture-evolution.js";
 import {paretoFront} from "./pareto.js";
 import {repairRenderedRoute} from "./render-route-repair.js";
 import {repairRenderedLabels} from "./render-repair.js";
@@ -29,6 +30,7 @@ interface PreparedPage {
   external: {variant:string;status:string;reason?:string}[];
   stability?:ReturnType<typeof placementStability>;
   reusedRouteGeometry?:number;
+  evolution?:ReturnType<typeof architectureEvolution>;
 }
 
 /** Stage all pages before the caller writes final files. The same chosen XML is
@@ -36,27 +38,32 @@ interface PreparedPage {
 export async function prepareC4Document(model:C4Model|C4Document, withPng:boolean,withSvg=false,policy:{maxCrossings?:number;previousXml?:string}={}) {
   validateDocumentLinks(model);
   const withRender=withPng||withSvg;
-  if(policy.previousXml!==undefined&&(!withRender||c4Pages(model).length!==1))throw new Error("incremental layout requires render verification and one target page");
-  const previous=policy.previousXml===undefined?undefined:readNativePlacement(policy.previousXml);
-  if(previous&&(c4Pages(model)[0]!.quality==="review"||previous.model.kind!==c4Pages(model)[0]!.kind))throw new Error("incremental layout requires strict quality and matching view kind");
+  if(policy.previousXml!==undefined&&(!withRender||c4Pages(model).some(p=>p.quality==="review")))throw new Error("incremental layout requires strict render verification");
+  const baselines=policy.previousXml===undefined?undefined:nativeBaselinePages(policy.previousXml);
+  if(baselines?.length===1&&c4Pages(model).length===1&&baselines[0]!.model.kind!==c4Pages(model)[0]!.kind)throw new Error("incremental layout requires matching view kind");
   const pages:PreparedPage[]=[];
   const dir=withRender?await mkdtemp(join(tmpdir(),"lv24-c4-")):undefined;
   try {
     for(const [i,page] of c4Pages(model).entries()){
+      const match=baselines?matchBaselinePage(baselines,page,c4Pages(model).length===1):undefined;
+      const uniqueTarget=c4Pages(model).filter(p=>p.kind===page.kind&&p.title===page.title).length===1;
+      const previous=match&&uniqueTarget?readNativePlacement(match.xml):undefined;
       const hybrid=page.layoutEngine==="hybrid"&&page.layout!=="columns"&&page.layout!=="adaptive";
       const search=buildC4Candidates(page,hybrid||Boolean(previous));
       const base=search.candidates.find(c=>c.variant==="baseline");
       const external:PreparedPage["external"]=[];
       const extra:C4LayoutCandidate[]=[];
       const reusedByVariant=new Map<string,number>();
-      if(previous){
-        const variant="incremental";
+      if(baselines&&!previous)external.push({variant:"incremental",status:"skipped",reason:"unmatched, ambiguous or navigation-dependent page"});
+      if(previous)for(const growth of [false,true]){
+        const variant=growth?"incremental-growth":"incremental";
         try{
-          const candidate=emitExternalCandidate(page,incrementalPlacement(previous,page),variant);
+          const candidate=emitExternalCandidate(page,incrementalPlacement(previous,page,growth),variant);
+          if(extra.some(c=>c.xml===candidate.xml))continue;
           extra.push(candidate);
-          const reuse=reuseUnchangedRoutes(previous,policy.previousXml!,candidate.xml);
+          const reuse=reuseUnchangedRoutes(previous,match!.xml,candidate.xml);
           if(reuse.reused){
-            const name="incremental-reused-routes";
+            const name=variant+"-reused-routes";
             extra.push({...candidate,xml:reuse.xml,variant:name});
             reusedByVariant.set(name,reuse.reused);
             external.push({variant:name,status:"estimated-candidate"});
@@ -166,7 +173,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
         }catch(error){rejected++;lastError=error;const ext=external.find(e=>e.variant===original.variant);if(ext){ext.status="render-rejected";ext.reason=error instanceof Error?error.message:String(error);}}
       }
       if(!winner)throw new Error(`page ${i+1}: all ${shortlist.length} rendered candidates rejected: ${lastError instanceof Error?lastError.message:String(lastError)}`,{cause:lastError});
-      pages.push({...winner,...(capacityMode?{tradeoffs:paretoFront(evaluated,c=>[c.crossings,c.area,c.associationWarnings])}:{}),repairAttempts,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
+      pages.push({...winner,...(previous?{evolution:architectureEvolution(match!.xml,winner.candidate.xml)}:{}),...(capacityMode?{tradeoffs:paretoFront(evaluated,c=>[c.crossings,c.area,c.associationWarnings])}:{}),repairAttempts,rendered:shortlist.length,renderRejected:rejected,...(baselineActualScore!==undefined?{baselineActualScore}:{})});
     }
     const xml=combineC4Pages(pages.map(p=>p.candidate.xml),"pages" in model,model.title);
     const estimated=summarizeC4Quality(xml);
@@ -174,7 +181,7 @@ export async function prepareC4Document(model:C4Model|C4Document, withPng:boolea
     const quality={...estimated,status:withRender?(verified&&estimated.reviewLabels===0?"rendered-clear":"review-required"):estimated.status,
       renderedGeometryVerified:verified,
       layouts:pages.map(p=>({title:p.title,variant:p.candidate.variant,attempted:p.attempted,rejected:p.rejected,
-        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,...(p.stability?{stability:p.stability,reusedRouteGeometry:p.reusedRouteGeometry??0,estimatedBeforeRouteReuse:Boolean(p.reusedRouteGeometry)}:{}),...(p.tradeoffs?{tradeoffs:p.tradeoffs}:{}),baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
+        rendered:p.rendered,renderRejected:p.renderRejected,repaired:p.repaired??0,repairAttempts:p.repairAttempts??0,external:p.external,...(p.evolution?{evolution:p.evolution}:{}),...(p.stability?{stability:p.stability,reusedRouteGeometry:p.reusedRouteGeometry??0,estimatedBeforeRouteReuse:Boolean(p.reusedRouteGeometry)}:{}),...(p.tradeoffs?{tradeoffs:p.tradeoffs}:{}),baselineScore:p.baselineScore,baselineActualScore:p.baselineActualScore,estimated:p.candidate.metrics,actual:p.render?.geometry?.metrics,viewerScale:p.render?.viewerScale})),
       layerAudits:pages.flatMap(p=>p.render?.layerAudit?[{title:p.title,...p.render.layerAudit}]:[]),
       svgAudits:pages.flatMap(p=>p.render?.svgValidation?[{title:p.title,...p.render.svgValidation}]:[]),
       renderedAudits:pages.flatMap(p=>p.render?.geometry?[{title:p.title,...p.render.geometry}]:[])};
