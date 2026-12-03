@@ -49,6 +49,8 @@ function reasonText(reason: unknown): string {
   return String(reason);
 }
 
+import {auditChannelAssignments,type ChannelAssignment} from "./channel-capacity.js";
+
 export interface DrawioRenderOptions {
   /** Viewport width in CSS pixels (default 1280). */
   viewportWidth?: number;
@@ -56,6 +58,8 @@ export interface DrawioRenderOptions {
   viewportHeight?: number;
   /** Inspect actual viewer cell states after layout. */
   verifyGeometry?: boolean;
+  channelAssignments?:readonly ChannelAssignment[];
+  expectedMatrix?:readonly {id:string;value:string}[];
   minScale?: number;
   verifyLayers?: boolean;
   /** Optional standalone SVG from the same viewer state. */
@@ -68,6 +72,8 @@ export interface DrawioRenderedPng {
   width: number;
   height: number;
   geometry?: RenderedGeometryAudit;
+  channelUtilization?:ReturnType<typeof auditChannelAssignments>;
+  matrixAudit?:{verified:boolean;expected:number;measured:number;issues:string[]};
   viewerScale?: number;
   layerAudit?: {layers:number;edges:number;togglesVerified:boolean};
   svgValidation?: {width:number;height:number;visibleLabels:number;outside:string[];missingNames:string[]};
@@ -329,6 +335,8 @@ export async function renderDrawioPng(
   const server = await startAssetServer(embedHtml(trimmed));
   let browser: Browser | undefined;
   let geometry: RenderedGeometryAudit | undefined;
+  let channelUtilization:DrawioRenderedPng["channelUtilization"];
+  let matrixAudit:DrawioRenderedPng["matrixAudit"];
   let svgValidation:DrawioRenderedPng["svgValidation"];
   let viewerScale:number|undefined;
   let layerAudit:DrawioRenderedPng["layerAudit"];
@@ -364,6 +372,10 @@ export async function renderDrawioPng(
       if (options.verifyGeometry || options.expectedGeometry) {
         const cells = await page.evaluate<RenderedCell[]>(RENDERED_CELLS);
         geometry = auditRenderedGeometry(cells);
+        if(options.channelAssignments){
+          const translation=await page.evaluate<{x:number;y:number}|undefined>("(() => {const t=(window.__lv24Viewers||[]).find(v=>v.graph)?.graph.getView().translate;return t?{x:t.x,y:t.y}:undefined;})()");
+          if(translation)channelUtilization=auditChannelAssignments(options.channelAssignments,cells.filter(c=>c.kind==="edge"),translation,geometry.edges);
+        }
         const expected=options.expectedGeometry;
         if(expected && (geometry.nodes!==expected.nodes || geometry.edges!==expected.edges)) {
           geometry.missingGeometry.push("cell-count-mismatch");
@@ -373,6 +385,12 @@ export async function renderDrawioPng(
           const translation=await page.evaluate<{x:number;y:number}|undefined>("(() => {const t=(window.__lv24Viewers||[]).find(v=>v.graph)?.graph.getView().translate;return t?{x:t.x,y:t.y}:undefined;})()");
           throw new RenderedGeometryRejected(geometry,cells,translation);
         }
+      }
+      if(options.expectedMatrix){
+        const expected=options.expectedMatrix;
+        if(expected.length>2663||new Set(expected.map(e=>e.id)).size!==expected.length)throw new DrawioRenderError("invalid matrix audit expectations");
+        matrixAudit=await page.evaluate<NonNullable<DrawioRenderedPng["matrixAudit"]>>(MATRIX_AUDIT+"("+JSON.stringify(expected)+")");
+        if(!matrixAudit.verified)throw new DrawioRenderError("matrix audit rejected: "+JSON.stringify(matrixAudit));
       }
       const container = page.locator("div.mxgraph").first();
       if(options.svgOut){
@@ -385,7 +403,7 @@ export async function renderDrawioPng(
           const {visibleText,...validation}=await standalone.evaluate<NonNullable<DrawioRenderedPng["svgValidation"]>&{visibleText:string}>(SVG_LABELS);
           svgValidation=validation;
           const normalized=(v:string)=>v.replace(/\s+/g," ").trim();
-          svgValidation.missingNames=(options.expectedGeometry?.nodeNames??[]).filter(name=>!normalized(visibleText).includes(normalized(name)));
+          svgValidation.missingNames=(options.expectedGeometry?.nodeNames??options.expectedMatrix?.map(e=>e.value)??[]).filter(name=>!normalized(visibleText).includes(normalized(name)));
           if(!svgValidation.visibleLabels||svgValidation.outside.length||svgValidation.missingNames.length)throw new DrawioRenderError("standalone SVG bounds/labels rejected: "+JSON.stringify(svgValidation));
         }finally{await standalone.close();}
         await writeFile(options.svgOut,svg,"utf8");
@@ -401,7 +419,7 @@ export async function renderDrawioPng(
     if (!size) {
       throw new DrawioRenderError(`render did not produce a valid PNG at ${out}`);
     }
-    return {...size,...(layerAudit?{layerAudit}:{}),...(viewerScale!==undefined?{viewerScale}:{}),...(geometry?{geometry}:{}),...(svgValidation?{svgValidation}:{})};
+    return {...size,...(layerAudit?{layerAudit}:{}),...(viewerScale!==undefined?{viewerScale}:{}),...(geometry?{geometry}:{}),...(channelUtilization?{channelUtilization}:{}),...(matrixAudit?{matrixAudit}:{}),...(svgValidation?{svgValidation}:{})};
   } finally {
     await browser?.close().catch(() => {});
     await server.close().catch(() => {});
@@ -456,6 +474,23 @@ async function describeFailure(page: Page): Promise<string> {
 
 // Cell states provide the actual mxGraph route and rendered text bounds in the
 // same coordinate space. Never infer geometry from the original XML here.
+const MATRIX_AUDIT=String.raw`((expected)=>{
+  const graph=(window.__lv24Viewers||[]).find(v=>v.graph)?.graph;
+  if(!graph)throw new Error("matrix viewer graph unavailable");
+  const model=graph.getModel(),view=graph.getView(),scale=view.scale||1,issues=[],boxes=[];
+  for(const e of expected){
+    const c=model.getCell(e.id),s=c&&view.getState(c),b=s?.text?.boundingBox;
+    if(!s||!b||String(c.value)!==e.value||![s.x,s.y,s.width,s.height,b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0){issues.push(e.id+":missing");continue;}
+    const eps=2*scale;
+    if(b.x<s.x-eps||b.y<s.y-eps||b.x+b.width>s.x+s.width+eps||b.y+b.height>s.y+s.height+eps)issues.push(e.id+":text-overflow");
+    boxes.push({id:e.id,x:b.x,y:b.y,w:b.width,h:b.height});
+  }
+  for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){
+    const a=boxes[i],b=boxes[j];
+    if(Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)>2*scale&&Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y)>2*scale)issues.push(a.id+":"+b.id+":overlap");
+  }
+  return {verified:issues.length===0,expected:expected.length,measured:boxes.length,issues:issues.slice(0,100)};
+})`;
 const RENDERED_CELLS = String.raw`(() => {
   const viewer = (window.__lv24Viewers || []).find(v=>v.graph);
   if (!viewer) throw new Error("draw.io viewer graph not available");

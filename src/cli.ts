@@ -13,6 +13,7 @@ import { ConfluenceReader } from "./confluence/read.js";
 import { ConfluenceUploadError, uploadConfluenceAttachment } from "./confluence/upload.js";
 import { DrawioClient } from "./drawio/client.js";
 import { c4Pages } from "./drawio/c4ppr.js";
+import {prepareAdjacencyMatrix} from "./drawio/adjacency-matrix.js";
 import { prepareC4Document } from "./drawio/c4-export.js";
 import { importC4Drawio } from "./drawio/c4-import.js";
 import { diffC4 } from "./drawio/c4-diff.js";
@@ -213,7 +214,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   const input = flagString(args, "in") ?? args.positionals[0];
   const out = flagString(args, "out");
   if (!input || !out) {
-    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--previous <native.drawio>] [--title <title>]");
+    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--previous <native.drawio> | --previous-list <files.json>] [--title <title>]");
     return 2;
   }
   const inPath = resolve(input);
@@ -245,7 +246,15 @@ async function commandC4(args: CliArgs): Promise<number> {
   let model: C4Model | C4Document = title ? { ...parsedModel.data, title } : parsedModel.data;
   if(flagBoolean(args,"reference-labels"))model="pages" in model?{...model,pages:model.pages.map(withReferenceLabels)}:withReferenceLabels(model);
   const registryFlag=flagString(args,"registry");
-  const previousFlag=flagString(args,"previous");
+  const previousFlag=flagString(args,"previous"),previousList=flagString(args,"previous-list");
+  let baselinePaths:string[]=[];
+  if(previousFlag&&previousList){console.error("choose --previous or --previous-list");return 2;}
+  if(previousList)try{
+    if(statSync(previousList).size>65536)throw new Error("baseline list exceeds 64 KiB");
+    const paths:unknown=JSON.parse(await readFile(previousList,"utf8"));
+    if(!Array.isArray(paths)||!paths.length||paths.length>12||paths.some(p=>typeof p!=="string"||!p))throw new Error("expected 1-12 baseline filenames");
+    baselinePaths=paths.map(p=>resolve(dirname(resolve(previousList)),p));
+  }catch(e){console.error("invalid baseline list: "+errorMessage(e));return 2;}
   const pages = c4Pages(model);
   const outPath = resolve(out);
   const pngFlag = flagString(args, "png");
@@ -256,17 +265,21 @@ async function commandC4(args: CliArgs): Promise<number> {
     const path=resolve(flag),ext=extname(path);
     for(let i=0;i<pages.length;i++)outputPaths.push(i===0?path:path.slice(0,path.length-ext.length)+`.page-${i+1}`+ext);
   }
-  try{distinctPaths([inPath,...(previousFlag?[previousFlag]:[])],outputPaths);}catch(error){
+  try{distinctPaths([inPath,...(previousFlag?[previousFlag]:[]),...(previousList?[previousList,...baselinePaths]:[])],outputPaths);}catch(error){
     console.error("C4 output paths must be distinct and must not overwrite the input model: "+errorMessage(error));return 2;
   }
-  if((pngFlag||svgFlag||previousFlag)&&!chromiumAvailable()){
+  if((pngFlag||svgFlag||previousFlag||previousList)&&!chromiumAvailable()){
     console.error("Chromium is not installed for Playwright; no output written");
     return 3;
   }
   const report:Record<string,unknown>={path:outPath,title:model.title,nodes:pages.reduce((n,p)=>n+p.nodes.length,0),edges:pages.reduce((n,p)=>n+p.edges.length,0),pages:pages.length};
   try {
+    if(previousFlag&&statSync(previousFlag).size>8*1024*1024)throw new Error("baseline exceeds 8 MiB");
+    if(baselinePaths.some(p=>statSync(p).size>8*1024*1024))throw new Error("baseline exceeds 8 MiB");
     const previousXml=previousFlag?await readFile(previousFlag,"utf8"):undefined;
-    const prepared=await prepareC4Document(model,Boolean(pngFlag||previousFlag),Boolean(svgFlag),previousXml!==undefined?{previousXml,maxCrossings:8}:{});
+    if(baselinePaths.reduce((n,p)=>n+statSync(p).size,0)>32*1024*1024)throw new Error("baseline volume budget exceeded");
+    const previousXmls=previousList?await Promise.all(baselinePaths.map(p=>readFile(p,"utf8"))):undefined;
+    const prepared=await prepareC4Document(model,Boolean(pngFlag||previousFlag||previousList),Boolean(svgFlag),previousXml!==undefined?{previousXml,maxCrossings:8}:previousXmls?{previousXmls,maxCrossings:8}:{});
     await mkdir(dirname(outPath),{recursive:true});
     await writeFile(outPath,prepared.xml,"utf8");
     report.quality=prepared.quality;
@@ -405,6 +418,18 @@ async function commandC4Refine(args:CliArgs):Promise<number>{
     console.log(JSON.stringify({report:resolve(out),complete:result.complete,checks:result.checks,subdivisions:result.subdivisions,coverage:result.coverage}));
     return result.complete?0:1;
   }catch(error){console.error("C4 refinement failed: "+errorMessage(error));return 2;}
+}
+async function commandC4Adjacency(args:CliArgs):Promise<number>{
+  const input=flagString(args,"in"),out=flagString(args,"out"),registry=flagString(args,"registry"),png=flagString(args,"png"),svg=flagString(args,"svg");
+  if(!input||!out||!registry){console.error("usage: c4-adjacency --in model.json --out matrix.drawio --registry matrix.json [--page N] [--png matrix.png] [--svg matrix.svg]");return 2;}
+  try{
+    distinctPaths([input],[out,registry,...(png?[png]:[]),...(svg?[svg]:[])]);
+    const r=await prepareAdjacencyMatrix(await selectC4Page(input,flagString(args,"page")));
+    for(const [path,data] of [[out,r.xml],[registry,JSON.stringify(r.registry,null,2)+"\n"],...(png?[[png,r.png]]:[]),...(svg?[[svg,r.svg]]:[])] as [string,string|Buffer][]){
+      const target=resolve(path);await mkdir(dirname(target),{recursive:true});await writeFile(target,data);
+    }
+    console.log(JSON.stringify({path:resolve(out),registry:resolve(registry),coverage:r.coverage,audit:r.audit}));return 0;
+  }catch(e){console.error("C4 adjacency failed: "+errorMessage(e));return 2;}
 }
 async function commandC4Views(args:CliArgs):Promise<number>{
   const input=flagString(args,"in"),out=flagString(args,"out"),mode=flagString(args,"mode"),model=flagString(args,"model");
@@ -650,12 +675,13 @@ function usage(): string {
     "  lv24-diagram doctor [--strict]       check node, chromium, draw.io, database, brain",
     "  lv24-diagram render <file.mmd>       lint and render to SVG/PNG",
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
-    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--previous <native.drawio>] [--title <title>]",
+    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--previous <native.drawio> | --previous-list <files.json>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
     "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial] [--reference-profile]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
     "  lv24-diagram c4-refine --in model.json --out report.json [--max-crossings N] [--max-checks N] [--pack-context] [--reference-labels] [--try-single] [--fallback-budget N] [--verify-svg] [--verify-round-trip]",
+    "  lv24-diagram c4-adjacency --in model.json --out matrix.drawio --registry matrix.json [--png matrix.png] [--svg matrix.svg]",
     "  lv24-diagram c4-views --in model.json --out report.json --mode overview|acl|flow|changes|unknown [--depth N] [--model view.json]",
     "  lv24-diagram visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>]",
     "  lv24-diagram confluence-read --page ID --base-url HTTPS_URL --out FILE [--attachment EXACT_NAME] [--user LOGIN]",
@@ -694,6 +720,8 @@ async function main(): Promise<number> {
       return commandC4Refine(args);
     case "c4-views":
       return commandC4Views(args);
+    case "c4-adjacency":
+      return commandC4Adjacency(args);
     case "visual-diff":
       return commandVisualDiff(args);
     case "confluence-read":

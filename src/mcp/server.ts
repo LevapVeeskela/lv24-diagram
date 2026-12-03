@@ -18,6 +18,7 @@ import { prepareC4Document } from "../drawio/c4-export.js";
 import { importC4Drawio } from "../drawio/c4-import.js";
 import { diffC4 } from "../drawio/c4-diff.js";
 import { splitC4 } from "../drawio/c4-split.js";
+import {prepareAdjacencyMatrix} from "../drawio/adjacency-matrix.js";
 import {withReferenceLabels,relationshipRegistry} from "../drawio/relationship-registry.js";
 import { buildRelationshipMatrix } from "../drawio/access-matrix.js";
 import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
@@ -101,6 +102,7 @@ const c4EdgeSchema: z.ZodType<C4Edge> = z.object({
 
 /** Wire contract of the C4-PPR model shared by the `diagram_c4_drawio` tool and the `c4` CLI command. */
 export const c4ModelSchema: z.ZodType<C4Model> = z.object({
+  pageId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/).optional(),
   title: z.string().min(1).describe("Diagram title; becomes the NN-slug.drawio file name"),
   kind: z.enum(["C2", "DD", "ACL", "FLOW"]),
   detail: z.enum(["compact", "full"]).optional(),
@@ -375,13 +377,14 @@ export function buildServer(runtime: Runtime): McpServer {
         includeRegistry:z.boolean().optional().describe("Return full relationship metadata registry"),
         renderSvg: z.boolean().optional().describe("Export standalone vector SVG via the audited viewer"),
         previousXml:z.string().max(8*1024*1024).optional().describe("Read-only native baseline XML for strict incremental layout"),
+        previousXmls:z.array(z.string().max(8*1024*1024)).min(1).max(12).optional().describe("Read-only native baseline volumes; use stable pageId across renamed pages"),
       },
     },
-    async ({ model:input, render, includeMatrix, renderSvg, referenceLabels, includeRegistry, previousXml }) => {
+    async ({ model:input, render, includeMatrix, renderSvg, referenceLabels, includeRegistry, previousXml, previousXmls }) => {
       try {
         const model=referenceLabels?("pages" in input?{...input,pages:input.pages.map(withReferenceLabels)}:withReferenceLabels(input)):input;
         const pages=c4Pages(model);
-        const prepared=await prepareC4Document(model,Boolean(render||previousXml),Boolean(renderSvg),previousXml!==undefined?{previousXml,maxCrossings:8}:{});
+        const prepared=await prepareC4Document(model,Boolean(render||previousXml||previousXmls),Boolean(renderSvg),{...(previousXml!==undefined?{previousXml,maxCrossings:8}:{}),...(previousXmls?{previousXmls,maxCrossings:8}:{})});
         const saved=await saveDrawioDiagram({dir:runtime.docsDir,title:model.title,drawio:prepared.xml,
           ...(render?{pngPages:prepared.pages.map(p=>p.png!)}:{}),...(renderSvg?{svgPages:prepared.pages.map(p=>p.svg!)}:{})});
         const exports=render?prepared.pages.map((p,i)=>({
@@ -426,6 +429,13 @@ export function buildServer(runtime: Runtime): McpServer {
     try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{}),...(includeOverview!==undefined?{includeOverview}:{}),...(contextPacking!==undefined?{contextPacking}:{})}));}catch(error){return fail(error);}
   });
 
+  server.registerTool("diagram_c4_adjacency",{
+    title:"Audited directed adjacency matrix",
+    description:"Render a dense directed topology as an editable matrix, with complete relationship registry. No permissions inferred and no files written by the tool.",
+    inputSchema:{model:c4ModelSchema}
+  },async({model})=>{
+    try{const r=await prepareAdjacencyMatrix(model);return ok({xml:r.xml,registry:r.registry,coverage:r.coverage,audit:r.audit});}catch(error){return fail(error);}
+  });
   server.registerTool("diagram_c4_views",{
     title:"Project or aggregate C4 topology",
     description:"Read-only filtered views (ACL, explicit flow, changes, unknown) or aggregate declared root boundaries. Returns source-index coverage; does not infer permissions.",

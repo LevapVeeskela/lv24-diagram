@@ -327,7 +327,7 @@ export function importC4Drawio(xml:string,referenceProfile=false){
     if(!nodes.length)warn("loss","no recognized C4 nodes");
     sourceCoverage.push({page:pageNo,vertices:cells.filter(c=>c.cell.attrs.vertex==="1").length,edges:cells.filter(c=>c.cell.attrs.edge==="1").length,boundaryIds:[...bounds.keys()],nodeIds:[...originalNodeIds],edgeIds:projectedEdges,boundaryProxyIds:[...boundaryProxyIds]});
     const allGrouped=nodes.every(n=>n.lane!==undefined);
-    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4Layout==="corporate"?{layout:"corporate" as const}:{}),...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(graph.attrs.c4ContrastText==="1"?{contrastText:true}:{}),...(graph.attrs.c4RasterScale==="native"?{rasterScale:"native" as const}:{}),...(graph.attrs.c4RelationshipLayers==="1"?{relationshipLayers:true}:{}),...(graph.attrs.c4BoundaryStyle==="footer"||referenceProfile&&referenceBoundaries.size?{boundaryStyle:"footer" as const}:{}),...(direct?{directBoundaryEndpoints:true}:{}),...(boundaryMetadata.length?{boundaryMetadata}:{}),...(detail?{detail}:{}),...(graph.attrs.c4EdgeLabels==="reference"?{edgeLabels:"reference" as const}:{}),nodes,edges,
+    const result:C4Model={title:page.attrs.name??"Imported page "+pageNo,kind,state,...(graph.attrs.c4PageId!==undefined?{pageId:graph.attrs.c4PageId}:{}),...(graph.attrs.c4Layout==="corporate"?{layout:"corporate" as const}:{}),...(graph.attrs.c4NodeSizing==="adaptive"?{nodeSizing:"adaptive" as const}:{}),...(graph.attrs.c4ContrastText==="1"?{contrastText:true}:{}),...(graph.attrs.c4RasterScale==="native"?{rasterScale:"native" as const}:{}),...(graph.attrs.c4RelationshipLayers==="1"?{relationshipLayers:true}:{}),...(graph.attrs.c4BoundaryStyle==="footer"||referenceProfile&&referenceBoundaries.size?{boundaryStyle:"footer" as const}:{}),...(direct?{directBoundaryEndpoints:true}:{}),...(boundaryMetadata.length?{boundaryMetadata}:{}),...(detail?{detail}:{}),...(graph.attrs.c4EdgeLabels==="reference"?{edgeLabels:"reference" as const}:{}),nodes,edges,
       ...(allGrouped&&bounds.size?{lanes:[...bounds.values()]}:{}),...(laneParents.length?{laneParents}:{})};
     // Empty boundaries in mixed root/group models may not be representable in
     // the existing lane contract. Report that fact instead of claiming fidelity.
@@ -340,6 +340,8 @@ export function importC4Drawio(xml:string,referenceProfile=false){
     try{validateModel(result);}catch(e){warn("loss","model validation: "+(e instanceof Error?e.message:String(e)));}
     return result;
   });
+  const ids=models.flatMap(p=>p.pageId?[p.pageId]:[]);
+  if(new Set(ids).size!==ids.length)warnings.push({page:0,severity:"loss",message:"duplicate pageId in document"});
   const document:C4Document={title:root.attrs.c4DocumentTitle??root.attrs.name??models[0]!.title,pages:models};
   return {document,warnings,complete:!warnings.some(w=>w.severity==="loss"),sourceSha256:createHash("sha256").update(xml).digest("hex"),inventory:inventories,sourceCoverage,unresolvedRelationships};
 }

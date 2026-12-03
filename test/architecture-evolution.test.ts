@@ -25,7 +25,7 @@ test("native baseline matching is by unique kind and title, not page order",()=>
  assert.equal(matchBaselinePage(pages,b,false)?.model.title,b.title);
  assert.equal(matchBaselinePage(pages,{...a,title:"Other"},false),undefined);
  assert.equal(matchBaselinePage([...pages,pages[0]!],a,false),undefined);
- assert.equal(matchBaselinePage(pages,{...a,nodes:[{...a.nodes[0]!,pageLink:2}]},false),undefined);
+ assert.equal(matchBaselinePage(pages,{...a,nodes:[{...a.nodes[0]!,pageLink:2}]},false)?.model.title,a.title);
 });
 test("multi-page strict incremental rendering matches reordered pages and preserves geometry",{skip:!chromiumAvailable()},async()=>{
  const old=await prepareC4Document({title:"Old",pages:[a,b]},true,true);
@@ -73,4 +73,36 @@ test("invalid native baseline rectangle falls back to strict ordinary layout",{s
  const r=await prepareC4Document(b,true,true,{previousXml:xml,maxCrossings:8});
  assert.ok(r.quality.renderedGeometryVerified);
  assert.ok(r.quality.layouts[0]!.external.some(x=>x.variant==="incremental"&&x.status==="skipped"&&x.reason?.includes("rectangle")));
+});
+
+test("hierarchy migration preserves independent branches",async()=>{
+ const {migrateHierarchy}=await import("../src/drawio/incremental-placement.js");
+ const oldModel:C4Model={...a,layout:"corporate",boundaryStyle:"footer",nodes:[
+ {id:"a",kind:"system",name:"A",lane:"first"},{id:"b",kind:"system",name:"B",lane:"second"},{id:"c",kind:"system",name:"C",lane:"child"}],laneParents:[{lane:"child",parent:"second"}]};
+ const old=readNativePlacement(emitC4Drawio(oldModel));
+ const target:C4Model={...oldModel,nodes:[...oldModel.nodes,{id:"new",kind:"system",name:"New",lane:"new-group"}],laneParents:[{lane:"child",parent:"new-group"}]};
+ const migrated=migrateHierarchy(old,target);
+ assert.deepEqual(migrated.nodes.a,old.placement.nodes.a);
+ assert.deepEqual(migrated.lanes.first,old.placement.lanes.first);
+ assert.ok(importC4Drawio(emitExternalCandidate(target,migrated,"migration").xml).complete);
+});
+test("stable page IDs match renamed pages in distinct volumes and preserve navigation",{skip:!chromiumAvailable()},async()=>{
+ const pageA:C4Model={...a,pageId:"context-stable",nodes:[{...a.nodes[0]!,pageLink:2}]},pageB:C4Model={...b,pageId:"deployment-stable"};
+ const old=await prepareC4Document({title:"Old",pages:[pageA,pageB]},true,true);
+ const pageC:C4Model={...b,title:"Another",pageId:"another",nodes:[{id:"other",kind:"system",name:"Other"}]};
+ const second=emitC4Drawio(pageC);
+ const targetA:C4Model={...pageA,title:"Renamed context",nodes:[{...pageA.nodes[0]!,pageLink:1}]};
+ const target={title:"Updated",pages:[pageB,targetA,pageC]};
+ const r=await prepareC4Document(target,true,true,{previousXmls:[second,old.xml],maxCrossings:8});
+ assert.ok(r.quality.renderedGeometryVerified);
+ assert.deepEqual(r.quality.layouts.map(p=>p.stability?.moved),[0,0,0]);
+ const imp=importC4Drawio(r.xml);assert.ok(imp.complete,JSON.stringify(imp.warnings));
+ assert.deepEqual(imp.document.pages.map(p=>p.pageId),["deployment-stable","context-stable","another"]);
+ assert.equal(imp.document.pages[1]!.nodes[0]!.pageLink,1);
+ const evolution=r.quality.layouts[1]!.evolution;assert.ok(evolution&&"semanticUnavailable" in evolution);
+ const {assertGeometryOnly}=await import("../src/drawio/c4-export.js");
+ const xml=emitC4Drawio(targetA);
+ assert.doesNotThrow(()=>assertGeometryOnly(xml,xml));
+ assert.throws(()=>assertGeometryOnly(xml,xml.replace("data:page/id,c4-ppr-1","data:page/id,c4-ppr-2")),/navigation/);
+ await assert.rejects(prepareC4Document({title:"Duplicate",pages:[pageB,pageB]},true,true),/duplicate pageId/);
 });

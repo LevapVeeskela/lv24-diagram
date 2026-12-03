@@ -116,6 +116,8 @@ export interface C4BoundaryMetadata {
 }
 export interface C4Model {
   title: string;
+  /** Optional persistent page identity across renamed/reordered volumes. */
+  pageId?: string;
   /** C2 = container/context view, DD = deployment view. */
   kind: "C2" | "DD" | "ACL" | "FLOW";
   /** Compact presentation preserves full data in object attributes. */

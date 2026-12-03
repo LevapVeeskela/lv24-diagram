@@ -3,6 +3,10 @@ import {boundaryCaptionHeight,nodeDimensions,validateModel,visibleNodes} from ".
 import type {ExternalPlacement} from "./elk-placement.js";
 import type {C4Model} from "./c4ppr-types.js";
 import type {Rect} from "./orthogonal.js";
+import {hierarchyPlacement} from "./hierarchy-placement.js";
+
+export const nativePageLinks=(xml:string)=>[...xml.matchAll(/ link="data:page\/id,c4-ppr-([1-9]|1[0-2])"/g)].map(m=>m[0]);
+export const geometryPageXml=(xml:string)=>xml.replace(/ link="data:page\/id,c4-ppr-(?:[1-9]|1[0-2])"/g,' link="data:page/id,c4-ppr"');
 
 type Xml={tag:string;attrs:Record<string,string>;children:Xml[]};
 const overlaps=(a:Rect,b:Rect,gap=0)=>a.x<b.x+b.w+gap&&b.x<a.x+a.w+gap&&a.y<b.y+b.h+gap&&b.y<a.y+a.h+gap;
@@ -11,7 +15,7 @@ const parents=(m:C4Model)=>new Map((m.laneParents??[]).map(p=>[p.lane,p.parent])
 /** Only reuse complete native semantic geometry, never render the previous XML.
  * Resolve nested relative rectangles into absolute model coordinates. */
 export function readNativePlacement(xml:string){
- const r=importC4Drawio(xml);
+ const r=importC4Drawio(geometryPageXml(xml));
  if(!r.complete||r.document.pages.length!==1||!/^\s*<mxfile host="lv24-diagram"/.test(xml))throw new Error("incremental baseline must be a complete single native page");
  const model=r.document.pages[0]!,graph=r.inventory[0]!.graph;
  const root=graph.children.find(c=>c.tag==="root")!;
@@ -185,7 +189,7 @@ export function reuseUnchangedRoutes(before:ReturnType<typeof readNativePlacemen
 }
 
 /** Match only unambiguous native page identities. Navigation pages are not
- * detached from their document because their links are document-relative. */
+ * compared using standalone geometry; their actual links stay document-relative. */
 export function nativeBaselinePages(xml:string){
  const full=importC4Drawio(xml);
  if(!full.complete||!/^\s*<mxfile host="lv24-diagram"/.test(xml))throw new Error("incremental baseline must be complete native XML");
@@ -197,8 +201,46 @@ export function nativeBaselinePages(xml:string){
  });
 }
 export function matchBaselinePage(pages:ReturnType<typeof nativeBaselinePages>,target:C4Model,singleTarget:boolean){
- if(target.nodes.some(n=>n.pageLink!==undefined))return undefined;
- const matches=pages.filter(p=>p.model.kind===target.kind&&(singleTarget&&pages.length===1||p.model.title===target.title));
- if(matches.length!==1||matches[0]!.model.nodes.some(n=>n.pageLink!==undefined))return undefined;
+ const matches=pages.filter(p=>p.model.kind===target.kind&&(target.pageId!==undefined?p.model.pageId===target.pageId:p.model.pageId===undefined&&(singleTarget&&pages.length===1||p.model.title===target.title)));
+ if(matches.length!==1)return undefined;
  return matches[0];
+}
+
+/** Repack only affected top-level branches after hierarchy changes. Unaffected
+ * branches retain their absolute rectangles; the target model owns all semantics. */
+export function migrateHierarchy(before:ReturnType<typeof readNativePlacement>,after:C4Model):ExternalPlacement{
+ validateModel(after);
+ const old=before.model,prev=before.placement,pa=parents(after),pb=parents(old),ns=names(after),os=names(old);
+ if(old.kind!==after.kind||(old.boundaryStyle??"header")!==(after.boundaryStyle??"header"))throw new Error("incompatible migration baseline");
+ if(JSON.stringify(ns)===JSON.stringify(os)&&ns.every(n=>pa.get(n)===pb.get(n)))throw new Error("hierarchy unchanged");
+ const fresh=hierarchyPlacement(after,{aspect:1.2,gap:100,order:"affinity"},n=>nodeDimensions(after,n),(l,w)=>boundaryCaptionHeight(after,l,w));
+ const result:ExternalPlacement={nodes:Object.create(null),lanes:Object.create(null)};
+ const root=(lane:string,parents:Map<string,string>)=>{while(parents.has(lane))lane=parents.get(lane)!;return lane;};
+ const oldNodes=new Map(visibleNodes(old).map(n=>[n.id,n]));
+ const target=visibleNodes(after),oldReal=visibleNodes(old);
+ const compatible=(n:typeof target[number])=>{
+  const o=oldNodes.get(n.id),p=prev.nodes[n.id],d=nodeDimensions(after,n);
+  return Boolean(o&&p&&o.kind===n.kind&&o.lane===n.lane&&p.w===d.w&&p.h===d.h);
+ };
+ for(const l of ns.filter(l=>!pa.has(l))){
+  const members=ns.filter(k=>root(k,pa)===l),prior=os.filter(k=>root(k,pb)===l);
+  const nodes=target.filter(n=>n.lane&&root(n.lane,pa)===l);
+  const oldGroup=oldReal.filter(n=>n.lane&&root(n.lane,pb)===l);
+  if(JSON.stringify(members)!==JSON.stringify(prior)||members.some(k=>pa.get(k)!==pb.get(k)||!prev.lanes[k])||nodes.length!==oldGroup.length||!nodes.every(compatible))continue;
+  // A changed caption can require a larger boundary; do not pin that branch.
+  if(members.some(k=>boundaryCaptionHeight(old,k,prev.lanes[k]!.w)!==boundaryCaptionHeight(after,k,prev.lanes[k]!.w)))continue;
+  for(const k of members)result.lanes[k]={...prev.lanes[k]!};
+  for(const n of nodes)result.nodes[n.id]={...prev.nodes[n.id]!};
+ }
+ for(const n of target.filter(n=>!n.lane&&compatible(n)))result.nodes[n.id]={...prev.nodes[n.id]!};
+ const pinned=[...Object.values(result.lanes),...Object.values(result.nodes)];
+ if(!pinned.length)throw new Error("no independent branch to preserve");
+ const remaining=[...ns.filter(l=>!result.lanes[l]).map(l=>fresh.lanes[l]!),...target.filter(n=>!result.nodes[n.id]).map(n=>fresh.nodes[n.id]!)];
+ if(remaining.length){
+  const dx=Math.max(...pinned.map(p=>p.x+p.w))+100-Math.min(...remaining.map(p=>p.x));
+  const dy=Math.max(80,Math.min(...pinned.map(p=>p.y)))-Math.min(...remaining.map(p=>p.y));
+  for(const l of ns)if(!result.lanes[l]){const p=fresh.lanes[l]!;result.lanes[l]={...p,x:p.x+dx,y:p.y+dy};}
+  for(const n of target)if(!result.nodes[n.id]){const p=fresh.nodes[n.id]!;result.nodes[n.id]={...p,x:p.x+dx,y:p.y+dy};}
+ }
+ return result;
 }

@@ -383,3 +383,32 @@ test("MCP incremental baseline forces a strict render without exporting PNG",asy
   }finally{await Promise.all([server.close(),client.close()]);}
  });
 });
+
+test("CLI baseline volume list protects all source files and matches stable page IDs",async t=>{
+ const {chromiumAvailable}=await import("../src/drawio/render.js");
+ if(!chromiumAvailable()){t.skip("Chromium unavailable");return;}
+ const {emitC4Drawio}=await import("../src/drawio/c4ppr.js");
+ await withTempDir(async dir=>{
+  const m={...MODEL,pageId:"payment-stable",layoutBudget:1},xml=emitC4Drawio(m);
+  const input=join(dir,"target.json"),baseline=join(dir,"base.drawio"),manifest=join(dir,"list.json"),output=join(dir,"output.drawio");
+  await writeFile(input,JSON.stringify({...m,title:"Renamed"}));await writeFile(baseline,xml);await writeFile(manifest,JSON.stringify(["base.drawio"]));
+  const blocked=await runCli(["c4","--in",input,"--previous-list",manifest,"--out",baseline]);assert.equal(blocked.code,2);assert.equal(await readFile(baseline,"utf8"),xml);
+  const r=await runCli(["c4","--in",input,"--previous-list",manifest,"--out",output]);assert.equal(r.code,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).quality.layouts[0].stability.moved,0);
+ });
+});
+test("MCP adjacency tool returns audited matrix and exact source registry",async t=>{
+ const {chromiumAvailable}=await import("../src/drawio/render.js");
+ if(!chromiumAvailable()){t.skip("Chromium unavailable");return;}
+ await withTempDir(async dir=>{
+  const server=buildServer(testRuntime(dir)),client=new Client({name:"test",version:"0.0.0"});
+  const [ct,st]=InMemoryTransport.createLinkedPair();await Promise.all([server.connect(st),client.connect(ct)]);
+  try{
+   const r=await client.callTool({name:"diagram_c4_adjacency",arguments:{model:MODEL}});
+   assert.ok(!r.isError,JSON.stringify(r.content));const x=JSON.parse(firstText(r as ToolResult));
+   assert.equal(x.audit.matrixAudit.verified,true);assert.deepEqual(x.registry.model.edges,MODEL.edges);
+   assert.deepEqual(x.coverage,{nodes:3,relationships:1,occupiedCells:1});
+   assert.equal((await readdir(dir)).length,0);
+  }finally{await Promise.all([server.close(),client.close()]);}
+ });
+});

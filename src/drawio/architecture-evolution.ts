@@ -1,5 +1,5 @@
 import {importC4Drawio} from "./c4-import.js";
-import {readNativePlacement} from "./incremental-placement.js";
+import {readNativePlacement,nativePageLinks} from "./incremental-placement.js";
 import {diffC4} from "./c4-diff.js";
 import type {C4Edge} from "./c4ppr-types.js";
 const identity=(e:C4Edge)=>e.sourceId?"source:"+e.sourceId:e.ref?"ref:"+e.ref:"endpoints:"+JSON.stringify([e.from,e.to]);
@@ -46,6 +46,7 @@ export function architectureEvolution(beforeXml:string,afterXml:string){
  const geometry={routes:{matched:keys.length,unchanged:unchanged.length,changed:keys.length-unchanged.length,unchangedWithLabel:labels.length,ambiguousBefore:a.ambiguous,ambiguousAfter:b.ambiguous,unsupportedBefore:a.unsupported,unsupportedAfter:b.unsupported},
  boundaries:{matched:boundaries.length,resized,moved}};
  try{
+  if(nativePageLinks(beforeXml).length||nativePageLinks(afterXml).length)return {...geometry,semanticUnavailable:"navigation semantics require full-document comparison"};
   const d=diffC4(a.model,b.model);
   return {...geometry,semantic:d.summary,changes:{nodes:d.nodes.filter(x=>x.status!=="unchanged").map(({key,status,fields})=>({key,status,fields})),edges:d.edges.filter(x=>x.status!=="unchanged").map(({key,status,fields})=>({key,status,fields})),boundaries:d.boundaries.filter(x=>x.status!=="unchanged").map(({key,status,fields})=>({key,status,fields}))}};
  }catch(e){return {...geometry,semanticUnavailable:e instanceof Error?e.message:String(e)};}
