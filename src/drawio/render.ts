@@ -22,7 +22,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +49,8 @@ export interface DrawioRenderOptions {
   viewportHeight?: number;
   /** Inspect actual viewer cell states after layout. */
   verifyGeometry?: boolean;
+  /** Optional standalone SVG from the same viewer state. */
+  svgOut?: string;
   /** Strict C4 exports reject missing or colliding rendered geometry before screenshot. */
   expectedGeometry?: { nodes: number; edges: number; strict: boolean };
 }
@@ -338,6 +340,10 @@ export async function renderDrawioPng(
         }
       }
       const container = page.locator("div.mxgraph").first();
+      if(options.svgOut){
+        const svg=await page.evaluate<string>(EXPORT_SVG);
+        await writeFile(options.svgOut,svg,"utf8");
+      }
       await container.screenshot({ path: out, animations: "disabled" });
     } catch (error) {
       throw new DrawioRenderError(`draw.io render failed: ${await describeFailure(page)}`, error);
@@ -424,4 +430,29 @@ const RENDERED_CELLS = String.raw`(() => {
       ...(edge?{labelExpected:object?Boolean(val.getAttribute("label")):Boolean(val),source:cell.source?.id,target:cell.target?.id,
         points:(state.absolutePoints||[]).filter(Boolean).map(p=>({x:p.x/scale,y:p.y/scale}))}:{})}];
   });
+})()`;
+
+
+// Use Draw.io's export implementation rather than wrapping a screenshot in SVG.
+// Generated C4 output must not introduce active or external resources.
+const EXPORT_SVG = String.raw`(() => {
+  const viewer=(window.__lv24Viewers||[]).find(v=>v.graph);
+  if(!viewer||typeof viewer.graph.getSvg!=="function")throw new Error("viewer SVG export unavailable");
+  const svg=viewer.graph.getSvg("#ffffff",1,20);
+  if(!svg||svg.localName!=="svg")throw new Error("invalid SVG export");
+  const w=Number.parseFloat(svg.getAttribute("width")),h=Number.parseFloat(svg.getAttribute("height"));
+  if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)throw new Error("invalid SVG dimensions");
+  svg.setAttribute("xmlns","http://www.w3.org/2000/svg");
+  if(!svg.hasAttribute("viewBox"))svg.setAttribute("viewBox", "0 0 "+w+" "+h);
+  for(const node of [svg,...svg.querySelectorAll("*")]){
+    if(["script","iframe","object","embed","audio","video","animate","animateMotion","animateTransform","set","link","base","meta"].includes(node.localName))throw new Error("active SVG element rejected: "+node.localName);
+    for(const a of [...node.attributes]){
+      const name=a.localName.toLowerCase(),v=a.value.trim();
+      if(name.startsWith("on"))throw new Error("active SVG attribute rejected");
+      if(["href","src","srcset","action","formaction","poster"].includes(name)&&v&&!v.startsWith("#")&&!/^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i.test(v))throw new Error("nonlocal SVG reference rejected");
+      if(/(?:javascript\s*:|@import)/i.test(v)||/url\s*\(\s*['"]?(?!#)[^'")]+/i.test(v))throw new Error("unsafe SVG attribute");
+    }
+    if(node.localName==="style"&&(/@import|url\s*\(\s*['"]?(?!#)/i.test(node.textContent||"")))throw new Error("unsafe SVG stylesheet");
+  }
+  return new XMLSerializer().serializeToString(svg);
 })()`;

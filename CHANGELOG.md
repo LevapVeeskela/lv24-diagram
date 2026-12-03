@@ -190,3 +190,8 @@ First public release. One MCP server replacing mermaid + dbhub + drawio for arch
 - Preserve explicit semantic metadata in native Draw.io output; add bounded read-only import for plain/compressed XML, inventory and explicit loss warnings.
 - Add C4 semantic diff by stable IDs/refs and lifecycle overlay, including field-level ACL changes.
 - Expose import/diff in CLI and MCP; add round-trip, malformed XML, decompression limit and integration regression tests.
+
+- Add opt-in hybrid ELK Layered placement with bounded workers and unchanged strict native routing/audit.
+- Export standalone SVG from the selected Draw.io viewer state via CLI/MCP.
+- Add budgeted graph decomposition with exact edge coverage and explicit context duplication inventory.
+- Add PNG visual-diff CLI, repeat-render regression tests, bounded PNG decoding, and dense split benchmark.

@@ -18,6 +18,7 @@
 // Model contracts live in c4ppr-types.ts (shared with the CLI/MCP entry
 // points); re-exported here so emitter consumers keep a single import surface.
 import { placeEdgeLabel, routeOrthogonal, segmentHitsRect, type Point, type Rect } from "./orthogonal.js";
+import type { ExternalPlacement } from "./elk-placement.js";
 import { orderBoundaries } from "./graph-order.js";
 import { measureLayout, type LayoutMetrics } from "./layout-metrics.js";
 import type { C4Document, C4Edge, C4Model, C4Node, Lifecycle } from "./c4ppr-types.js";
@@ -267,6 +268,7 @@ interface LayoutVariant {
   crossingPenalty?: number;
   graphOrder?: boolean;
   routeOrder?: "reverse" | "longest";
+  placement?: ExternalPlacement;
 }
 export interface C4LayoutCandidate {
   xml: string;
@@ -276,6 +278,9 @@ export interface C4LayoutCandidate {
 }
 const BASE_VARIANT: LayoutVariant = {name:"baseline"};
 
+export function emitExternalCandidate(model:C4PprModel,placement:ExternalPlacement,name:string):C4LayoutCandidate {
+  return emitCandidate(model,{name,placement,routeOrder:"longest"});
+}
 function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandidate {
   const plan = planLayout(model,variant);
   const lines: string[] = [];
@@ -514,6 +519,27 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
     nextX = MARGIN + colWidths.reduce((a,b)=>a+b+gap,0);
     const shift = nextX-rootX;
     if(rootNodes.length) for(const cell of nodes) if(cell.parent==="1") cell.x+=shift;
+  }
+  if(variant.placement){
+    const placement=variant.placement;
+    for(const lane of lanes){
+      const p=placement.lanes[lane.name];if(!p)throw new C4PprError("external placement missing boundary");
+      Object.assign(lane,p);
+    }
+    for(const cell of nodes){
+      const p=placement.nodes[cell.node.id],parent=lanes.find(l=>l.id===cell.parent);
+      if(!p)throw new C4PprError("external placement missing node");
+      const shape=C4PPR_STYLES.elements[cell.node.kind];
+      if(Math.abs(shape.w-p.w)>0.01||Math.abs(shape.h-p.h)>0.01)throw new C4PprError("external placement changed node dimensions");
+      cell.x=p.x-(parent?.x??0);cell.y=p.y-(parent?.y??0);
+    }
+    maxNodeBottom=Math.max(TOP_PAD,...nodes.map(n=>n.y+(lanes.find(l=>l.id===n.parent)?.y??0)+C4PPR_STYLES.elements[n.node.kind].h));
+    // Recheck node separation even before rendering external placement.
+    const boxes=Object.values(placement.nodes);
+    for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){
+      const a=boxes[i]!,b=boxes[j]!;
+      if(a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h)throw new C4PprError("external placement overlaps nodes");
+    }
   }
   const laneRight = lanes.reduce((max, lane) => Math.max(max, lane.x + lane.w), 0);
   const rootRight = rootNodes.length ? Math.max(...nodes.filter(n=>n.parent==="1").map(n=>n.x+C4PPR_STYLES.elements[n.node.kind].w)) : 0;

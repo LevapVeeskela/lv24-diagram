@@ -210,6 +210,7 @@ export interface SaveDrawioInput {
   png?: boolean;
   /** Fully staged per-page PNG bytes, published with matching source. */
   pngPages?: readonly Buffer[];
+  svgPages?: readonly string[];
 }
 
 export interface SaveDrawioResult extends SaveDiagramResult {
@@ -235,7 +236,11 @@ export async function saveDrawioDiagram(input: SaveDrawioInput): Promise<SaveDra
         const target=join(input.dir,`${base}.drawio${i===0?"":`.page-${i+1}`}.png`);
         await writeFile(target,bytes);files.push(target);
       }
-      return { files, png: input.png === true || Boolean(input.pngPages?.length) };
+      for(const [i,svg] of (input.svgPages??[]).entries()){
+        const target=join(input.dir,`${base}.drawio${i===0?"":`.page-${i+1}`}.svg`);
+        await writeFile(target,svg,"utf8");files.push(target);
+      }
+      return { files, png: input.png === true || Boolean(input.pngPages?.length), ...(input.svgPages?.length?{svg:true}:{}) };
     },
   );
   return { ...saved, path: join(input.dir, `${saved.index}-${saved.slug}.drawio`) };

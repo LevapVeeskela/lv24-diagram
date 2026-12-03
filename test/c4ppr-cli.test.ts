@@ -306,3 +306,30 @@ test("MCP import and semantic diff expose evidence and perform no file writes",a
    }finally{await Promise.all([server.close(),client.close()]);}
  });
 });
+
+test("CLI SVG export is standalone and split/visual-diff enforce their contracts",async()=>{
+ await withTempDir(async dir=>{
+   const input=join(dir,"input.json"),xml=join(dir,"out.drawio"),report=join(dir,"split.json"),splitModel=join(dir,"split-model.json");
+   await writeFile(input,JSON.stringify(MODEL),"utf8");
+   const split=await runCli(["c4-split","--in",input,"--out",report,"--model",splitModel,"--max-nodes","2","--max-edges","1"]);
+   assert.equal(split.code,0,split.stderr);
+   assert.equal(JSON.parse(await readFile(report,"utf8")).coverage.edges,1);
+   assert.equal(JSON.parse(await readFile(splitModel,"utf8")).pages.length,2);
+   const {chromiumAvailable}=await import("../src/drawio/render.js");
+   if(chromiumAvailable()){
+     const svg=join(dir,"out.svg");
+     const r=await runCli(["c4","--in",input,"--out",xml,"--svg",svg]);
+     assert.equal(r.code,0,r.stderr);
+     assert.match(await readFile(svg,"utf8"),/<svg\b/);
+     assert.equal(JSON.parse(r.stdout).quality.renderedGeometryVerified,true);
+   }
+   const {encodeRgbaPng}=await import("../src/http/png.js");
+   const a=join(dir,"a.png"),b=join(dir,"b.png"),diff=join(dir,"diff.png");
+   await writeFile(a,encodeRgbaPng({width:1,height:1,data:Buffer.from([255,255,255,255])}));
+   await writeFile(b,encodeRgbaPng({width:1,height:1,data:Buffer.from([0,255,255,255])}));
+   const comparison=await runCli(["visual-diff","--before",a,"--after",b,"--out",report,"--diff",diff]);
+   assert.equal(comparison.code,1,comparison.stderr);
+   assert.equal(JSON.parse(await readFile(report,"utf8")).changedPixels,1);
+   assert.ok(existsSync(diff));
+ });
+});

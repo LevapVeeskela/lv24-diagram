@@ -213,3 +213,7 @@ The optimizer ranks length, bends, crossings, shared segments, area and aspect r
 ### Import and compare C4 views
 
 `c4-import --in existing.drawio --out report.json --model model.json` extracts supported C4 metadata from plain or compressed pages without rendering. Review inferred/loss warnings; partial model export requires `--allow-partial`. The report retains original cell inventory, not a pixel-identical regenerated layout. `c4-diff --before before.json --after after.json --out diff.json --model overlay.json` compares stable IDs and relationship refs, including ACL changes; use explicit page numbers for multi-page input. MCP equivalents: `diagram_c4_import`, `diagram_c4_diff`. See [quality and interchange contract](docs/c4-quality.md).
+
+### Hybrid layout, vector export and large models
+
+Use `layoutEngine: "hybrid"` to opt into bounded ELK placement candidates in CLI/MCP; native routing and strict quality checks remain mandatory. Export standalone vector SVG with `c4 --svg architecture.svg` or MCP `renderSvg: true`. `visual-diff` compares PNG baselines without resizing; `c4-split` / `diagram_c4_split` partition large models while reporting coverage and repeated context nodes. See [quality limits and examples](docs/c4-quality.md).

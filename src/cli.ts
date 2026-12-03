@@ -14,6 +14,8 @@ import { c4Pages } from "./drawio/c4ppr.js";
 import { prepareC4Document } from "./drawio/c4-export.js";
 import { importC4Drawio } from "./drawio/c4-import.js";
 import { diffC4 } from "./drawio/c4-diff.js";
+import { splitC4 } from "./drawio/c4-split.js";
+import { compareVisualPng } from "./drawio/visual-diff.js";
 import { relationshipMatrixCsv } from "./drawio/access-matrix.js";
 import type { C4Document, C4Model } from "./drawio/c4ppr-types.js";
 import { chromiumAvailable } from "./drawio/render.js";
@@ -207,7 +209,7 @@ async function commandC4(args: CliArgs): Promise<number> {
   const input = flagString(args, "in") ?? args.positionals[0];
   const out = flagString(args, "out");
   if (!input || !out) {
-    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--matrix <file.csv>] [--title <title>]");
+    console.error("usage: lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--title <title>]");
     return 2;
   }
   const inPath = resolve(input);
@@ -241,22 +243,23 @@ async function commandC4(args: CliArgs): Promise<number> {
   const outPath = resolve(out);
   const pngFlag = flagString(args, "png");
   const matrixFlag=flagString(args,"matrix");
+  const svgFlag=flagString(args,"svg");
   const outputPaths=[outPath,...(matrixFlag?[resolve(matrixFlag)]:[])];
-  if(pngFlag){
-    const path=resolve(pngFlag),ext=extname(path);
+  for(const flag of [pngFlag,svgFlag])if(flag){
+    const path=resolve(flag),ext=extname(path);
     for(let i=0;i<pages.length;i++)outputPaths.push(i===0?path:path.slice(0,path.length-ext.length)+`.page-${i+1}`+ext);
   }
   const canonical=(p:string)=>process.platform==="win32"?p.toLowerCase():p;
   if(new Set(outputPaths.map(canonical)).size!==outputPaths.length||outputPaths.some(p=>canonical(p)===canonical(inPath))){
     console.error("C4 output paths must be distinct and must not overwrite the input model");return 2;
   }
-  if(pngFlag&&!chromiumAvailable()){
+  if((pngFlag||svgFlag)&&!chromiumAvailable()){
     console.error("Chromium is not installed for Playwright; no output written");
     return 3;
   }
   const report:Record<string,unknown>={path:outPath,title:model.title,nodes:pages.reduce((n,p)=>n+p.nodes.length,0),edges:pages.reduce((n,p)=>n+p.edges.length,0),pages:pages.length};
   try {
-    const prepared=await prepareC4Document(model,Boolean(pngFlag));
+    const prepared=await prepareC4Document(model,Boolean(pngFlag),Boolean(svgFlag));
     await mkdir(dirname(outPath),{recursive:true});
     await writeFile(outPath,prepared.xml,"utf8");
     report.quality=prepared.quality;
@@ -274,6 +277,16 @@ async function commandC4(args: CliArgs): Promise<number> {
       report.height=exports[0]?.height;
       report.pngPages=exports;
     }
+    if(svgFlag){
+      const svgPath=resolve(svgFlag),ext=extname(svgPath);
+      await mkdir(dirname(svgPath),{recursive:true});
+      const exports=[];
+      for(const [i,page] of prepared.pages.entries()){
+        const path=i===0?svgPath:svgPath.slice(0,svgPath.length-ext.length)+`.page-${i+1}`+ext;
+        await writeFile(path,page.svg!,"utf8");exports.push({path,title:page.title});
+      }
+      report.svg=svgPath;report.svgPages=exports;
+    }
     if(matrixFlag){
       const matrixPath=resolve(matrixFlag);
       await mkdir(dirname(matrixPath),{recursive:true});
@@ -282,7 +295,7 @@ async function commandC4(args: CliArgs): Promise<number> {
     }
   }catch(error){
     console.error(`C4 export failed: ${errorMessage(error)}`);
-    return pngFlag?3:2;
+    return pngFlag||svgFlag?3:2;
   }
   console.log(JSON.stringify(report, null, 2));
   return 0;
@@ -334,6 +347,34 @@ async function commandC4Diff(args:CliArgs):Promise<number>{
     if(model)await writeJson(model,result.overlay);
     console.log(JSON.stringify({report:resolve(out),summary:result.summary,...(model?{model:resolve(model)}:{})}));return 0;
   }catch(error){console.error("C4 diff failed: "+errorMessage(error));return 2;}
+}
+
+async function commandC4Split(args:CliArgs):Promise<number>{
+  const input=flagString(args,"in"),out=flagString(args,"out"),model=flagString(args,"model");
+  if(!input||!out){console.error("usage: c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N] [--model <volume.json>]");return 2;}
+  try{
+    distinctPaths([input],[out,...(model?[model]:[])]);
+    const result=splitC4(await selectC4Page(input,flagString(args,"page")),{maxNodes:Number(flagString(args,"max-nodes")??20),maxEdges:Number(flagString(args,"max-edges")??30)});
+    await writeJson(out,result);
+    if(model){
+      if(result.documents.length!==1){console.error("multiple volumes; select documents from the report");return 2;}
+      await writeJson(model,result.documents[0]);
+    }
+    console.log(JSON.stringify({report:resolve(out),pages:result.coverage.pages,volumes:result.coverage.volumes,nodes:result.coverage.nodes,edges:result.coverage.edges}));return 0;
+  }catch(error){console.error("C4 split failed: "+errorMessage(error));return 2;}
+}
+async function commandVisualDiff(args:CliArgs):Promise<number>{
+  const before=flagString(args,"before"),after=flagString(args,"after"),out=flagString(args,"out"),diff=flagString(args,"diff");
+  if(!before||!after||!out){console.error("usage: visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>] [--pixel-tolerance N] [--max-changed-ratio R]");return 2;}
+  try{
+    distinctPaths([before,after],[out,...(diff?[diff]:[])]);
+    const compared=compareVisualPng(await readFile(resolve(before)),await readFile(resolve(after)),{
+      pixelTolerance:Number(flagString(args,"pixel-tolerance")??12),maxChangedRatio:Number(flagString(args,"max-changed-ratio")??0.001)});
+    const {diffPng,...report}="diffPng" in compared?compared:{...compared,diffPng:undefined};
+    await writeJson(out,report);
+    if(diff&&diffPng){await mkdir(dirname(resolve(diff)),{recursive:true});await writeFile(resolve(diff),diffPng);}
+    console.log(JSON.stringify(report));return report.passed?0:1;
+  }catch(error){console.error("Visual comparison failed: "+errorMessage(error));return 2;}
 }
 
 // Human-run helper for external writes: agents never publish to Confluence
@@ -523,10 +564,12 @@ function usage(): string {
     "  lv24-diagram doctor [--strict]       check node, chromium, draw.io, database, brain",
     "  lv24-diagram render <file.mmd>       lint and render to SVG/PNG",
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
-    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--matrix <file.csv>] [--title <title>]",
+    "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
     "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
+    "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
+    "  lv24-diagram visual-diff --before <a.png> --after <b.png> --out <report.json> [--diff <diff.png>]",
     "  lv24-diagram confluence-upload --page <id> --base-url <url> --file <path> [--user <login>]",
     "                                       attach a file to a Confluence page (external write; human-run)",
     "  lv24-diagram brain                   print the curated project context",
@@ -556,6 +599,10 @@ async function main(): Promise<number> {
       return commandC4Import(args);
     case "c4-diff":
       return commandC4Diff(args);
+    case "c4-split":
+      return commandC4Split(args);
+    case "visual-diff":
+      return commandVisualDiff(args);
     case "confluence-upload":
       return commandConfluenceUpload(args);
     case "brain":

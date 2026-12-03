@@ -16,6 +16,7 @@ import { c4Pages } from "../drawio/c4ppr.js";
 import { prepareC4Document } from "../drawio/c4-export.js";
 import { importC4Drawio } from "../drawio/c4-import.js";
 import { diffC4 } from "../drawio/c4-diff.js";
+import { splitC4 } from "../drawio/c4-split.js";
 import { buildRelationshipMatrix } from "../drawio/access-matrix.js";
 import type { C4Document, C4Edge, C4Model, C4Node } from "../drawio/c4ppr-types.js";
 import {
@@ -90,6 +91,7 @@ export const c4ModelSchema: z.ZodType<C4Model> = z.object({
   quality: z.enum(["strict", "review"]).optional(),
   layout: z.enum(["columns", "adaptive", "optimized"]).optional(),
   layoutBudget: z.number().int().min(1).max(12).optional(),
+  layoutEngine: z.enum(["native","hybrid"]).optional(),
   state: z.enum(["AS-IS", "TO-BE", "unknown"]).optional(),
   nodes: z.array(c4NodeSchema),
   edges: z.array(c4EdgeSchema),
@@ -345,14 +347,15 @@ export function buildServer(runtime: Runtime): McpServer {
         ),
         render: z.boolean().optional().describe("Also export NN-slug.drawio.png via the headless draw.io viewer (requires Chromium)"),
         includeMatrix: z.boolean().optional().describe("Return relationship rows, permissions and evidence from the same model"),
+        renderSvg: z.boolean().optional().describe("Export standalone vector SVG via the audited viewer"),
       },
     },
-    async ({ model, render, includeMatrix }) => {
+    async ({ model, render, includeMatrix, renderSvg }) => {
       try {
         const pages=c4Pages(model);
-        const prepared=await prepareC4Document(model,Boolean(render));
+        const prepared=await prepareC4Document(model,Boolean(render),Boolean(renderSvg));
         const saved=await saveDrawioDiagram({dir:runtime.docsDir,title:model.title,drawio:prepared.xml,
-          ...(render?{pngPages:prepared.pages.map(p=>p.png!)}:{})});
+          ...(render?{pngPages:prepared.pages.map(p=>p.png!)}:{}),...(renderSvg?{svgPages:prepared.pages.map(p=>p.svg!)}:{})});
         const exports=render?prepared.pages.map((p,i)=>({
           path:join(runtime.docsDir,`${saved.index}-${saved.slug}.drawio${i===0?"":`.page-${i+1}`}.png`),
           ...p.render!,title:p.title
@@ -366,6 +369,7 @@ export function buildServer(runtime: Runtime): McpServer {
           pages: pages.length,
           quality: prepared.quality,
           ...(includeMatrix?{relationships:buildRelationshipMatrix(model)}:{}),
+          ...(renderSvg?{svgPages:prepared.pages.map((p,i)=>({title:p.title,path:join(runtime.docsDir,`${saved.index}-${saved.slug}.drawio${i===0?"":`.page-${i+1}`}.svg`)}))}:{}),
           ...(exports[0] ? { png: exports[0].path, width: exports[0].width, height: exports[0].height, pngPages: exports } : {}),
         });
       } catch (error) {
@@ -383,6 +387,14 @@ export function buildServer(runtime: Runtime): McpServer {
       const {inventory,...result}=importC4Drawio(xml);
       return ok({...result,...(includeInventory?{inventory}:{})});
     }catch(error){return fail(error);}
+  });
+
+  server.registerTool("diagram_c4_split",{
+    title:"Partition a large C4 view",
+    description:"Partition relationships exactly once, retain endpoint context and ACL, return bounded pages and coverage inventory. No file writes.",
+    inputSchema:{model:c4ModelSchema,maxNodes:z.number().int().min(2).max(100).optional(),maxEdges:z.number().int().min(1).max(200).optional()}
+  },async({model,maxNodes,maxEdges})=>{
+    try{return ok(splitC4(model,{...(maxNodes!==undefined?{maxNodes}:{}),...(maxEdges!==undefined?{maxEdges}:{})}));}catch(error){return fail(error);}
   });
 
   server.registerTool("diagram_c4_diff",{

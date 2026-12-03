@@ -109,6 +109,8 @@ export interface C4Model {
   layout?: "columns" | "adaptive" | "optimized";
   /** Maximum candidate evaluations, default bounded by graph size. */
   layoutBudget?: number;
+  /** Async CLI/MCP: optional ELK placement candidates, native routing/gates retained. */
+  layoutEngine?: "native" | "hybrid";
   /** Explicit scope of the view (not inferred from its title). */
   state?: "AS-IS" | "TO-BE" | "unknown";
 }

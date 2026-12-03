@@ -43,6 +43,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "elkjs": "0.12.2",
     "mermaid-isomorphic": "3.1.0",
     "pg": "8.23.1",
     "playwright": "1.65.1",
