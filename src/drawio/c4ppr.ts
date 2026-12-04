@@ -22,7 +22,7 @@ import { contrastRatio } from "./render-quality.js";
 import type { ExternalPlacement } from "./elk-placement.js";
 import { hierarchyPlacement, type HierarchyOptions } from "./hierarchy-placement.js";
 import { negotiateRoutes, type RouteEntry } from "./route-negotiation.js";
-import { allocateChannels } from "./channel-capacity.js";
+import { allocateChannels,type ChannelAssignment } from "./channel-capacity.js";
 import { negotiateJoint } from "./joint-negotiation.js";
 import { routeWithLabels } from "./joint-routing.js";
 import { reservePorts } from "./port-reservation.js";
@@ -322,6 +322,7 @@ export interface C4LayoutCandidate {
   metrics: LayoutMetrics;
   canvas: {width:number;height:number};
   reviewLabels: number;
+  channelAssignments?:ChannelAssignment[];
 }
 const BASE_VARIANT: LayoutVariant = {name:"baseline"};
 
@@ -338,7 +339,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   lines.push('<mxfile host="lv24-diagram">');
   lines.push(`  <diagram id="c4-ppr" name="${esc(model.title)}">`);
   lines.push(
-    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}"${model.layout==="corporate"?' c4Layout="corporate"':""} c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}"${model.edgeLabels==="reference"?' c4EdgeLabels="reference"':""} c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}" c4DirectBoundaryEndpoints="${model.directBoundaryEndpoints?"1":"0"}">`,
+    `    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${plan.pageWidth}" pageHeight="${plan.pageHeight}" math="0" shadow="0" c4ViewKind="${model.kind}"${model.pageId?' c4PageId="'+esc(model.pageId)+'"':""}${model.layout==="corporate"?' c4Layout="corporate"':""} c4State="${model.state??"unknown"}" c4Detail="${model.detail??"full"}"${model.edgeLabels==="reference"?' c4EdgeLabels="reference"':""} c4NodeSizing="${model.nodeSizing??"catalog"}" c4ContrastText="${model.contrastText?"1":"0"}" c4RasterScale="${model.rasterScale??"fit"}" c4RelationshipLayers="${model.relationshipLayers?"1":"0"}" c4BoundaryStyle="${model.boundaryStyle??"header"}" c4DirectBoundaryEndpoints="${model.directBoundaryEndpoints?"1":"0"}">`,
   );
   lines.push("      <root>");
   lines.push('        <mxCell id="0" />');
@@ -349,7 +350,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   }
   emitLanes(model,plan, lines);
   emitNodes(model, plan, lines);
-  const metrics = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false,variant.joint??false,variant.jointRipup??false,variant.protectLegend??false,variant.capacity??false);
+  const {metrics,channelAssignments} = emitEdges(model, plan, lines,variant.crossingPenalty??0,variant.routeOrder,variant.avoidShared??false,variant.negotiate??false,variant.reservePorts??false,variant.channels??false,variant.association??false,variant.joint??false,variant.jointRipup??false,variant.protectLegend??false,variant.capacity??false);
   emitLegend(model, plan, lines);
   lines.push("      </root>");
   lines.push("    </mxGraphModel>");
@@ -357,7 +358,7 @@ function emitCandidate(model: C4PprModel, variant: LayoutVariant): C4LayoutCandi
   lines.push("</mxfile>");
   const xml=lines.join("\n");
   const reviewLabels=(xml.match(/ c4LabelPlacement="review"/g)??[]).length;
-  return {xml,variant:variant.name,metrics,canvas:{width:plan.pageWidth,height:plan.pageHeight},reviewLabels};
+  return {xml,variant:variant.name,metrics,canvas:{width:plan.pageWidth,height:plan.pageHeight},reviewLabels,...(channelAssignments?{channelAssignments}:{})};
 }
 
 /** Deterministic candidate search; baseline is always considered. Explicit adaptive/columns
@@ -448,6 +449,8 @@ export function c4Pages(model: C4Model | C4Document): C4Model[] {
 /** All views remain separately editable; each page has its own root cells. */
 export function validateDocumentLinks(model:C4Model|C4Document):void {
   const pages=c4Pages(model);
+  const ids=pages.flatMap(p=>p.pageId?[p.pageId]:[]);
+  if(new Set(ids).size!==ids.length)throw new C4PprError("duplicate pageId in document");
   for(const page of pages)for(const node of page.nodes)if(node.pageLink!==undefined&&(!("pages" in model)||node.pageLink>pages.length))
     throw new C4PprError("internal page link requires an existing page in the same document");
 }
@@ -713,6 +716,7 @@ function planLayout(model: C4PprModel, variant:LayoutVariant): Plan {
 }
 
 export function validateModel(model: C4PprModel): void {
+  if(model.pageId!==undefined&&!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model.pageId))throw new C4PprError("invalid pageId");
   if (typeof model.title !== "string" || model.title.trim() === "") {
     throw new C4PprError("model.title must be a non-empty string");
   }
@@ -911,7 +915,7 @@ export function relationshipLayerKey(edge:C4Edge):number{
 function relationshipLayerName(key:number):string{
   return [key&1?"ACL":"",key&2?"FLOW":"",key&4?"Changes":""].filter(Boolean).join(" + ")||"Other relationships";
 }
-function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false,joint=false,jointRipup=false,protectLegend=false,capacity=false): LayoutMetrics {
+function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalty:number,routeOrder?:LayoutVariant["routeOrder"],avoidShared=false,negotiate=false,reserve=false,channels=false,association=false,joint=false,jointRipup=false,protectLegend=false,capacity=false): {metrics:LayoutMetrics;channelAssignments?:ChannelAssignment[]} {
   const rectangles = new Map<string, Rect>();
   for (const cell of plan.nodes) {
     const lane=plan.lanes.find(l=>l.id===cell.parent), style=nodeDimensions(model,cell.node);
@@ -1074,7 +1078,7 @@ function emitEdges(model: C4PprModel, plan: Plan, lines: string[],crossingPenalt
     lines.push("          </mxCell>");
     lines.push("        </object>");
   }
-  return measureLayout(used,[...rectangles].filter(([id])=>!descriptors.has(id)).map(([,r])=>r),pageBounds);
+  return {metrics:measureLayout(used,[...rectangles].filter(([id])=>!descriptors.has(id)).map(([,r])=>r),pageBounds),...(slots?{channelAssignments:[...slots].map(([index,slot])=>({index,slot}))}:{})};
 }
 
 function nodeAttrValue(node: C4PprNode, attr: string): string {

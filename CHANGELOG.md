@@ -8,6 +8,18 @@ All notable changes to this project are documented here. Format: Keep a Changelo
 - Map known annotation and external-device artwork to safe native elements; retain source inventory and report graphical substitutions.
 - Audit rendered boundary terminals; preserve multiline XML metadata and verify multiline standalone SVG labels.
 
+## [0.5.0]
+
+### Added
+- Stable page identities and multi-volume baselines, target navigation preservation, and bounded hierarchy migration.
+- Actual viewer channel-assignment utilization diagnostics.
+- Audited editable directed adjacency matrix with complete source registry, CLI and MCP support.
+- Regression coverage for multi-volume updates, link preservation, matrix coverage/rendering and CLI/MCP contracts.
+
+### Validation
+- Official Draw.io Desktop CLI exported 52 previously accepted pages and a dense single-page matrix; no private artifacts included.
+- Dense node-link layout and human/authorized live acceptance remain separate from automated matrix/pagination acceptance.
+
 ## [0.4.0] — 2026-12-03
 
 ### Added

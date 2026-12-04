@@ -27,3 +27,10 @@ test("capacity candidates preserve source edges and ACL",()=>{
   assert.deepEqual(imported.document.pages[0]!.edges.map(e=>({id:e.sourceId,access:e.access})),m.edges.map(e=>({id:e.sourceId,access:e.access})));
  }
 });
+
+test("viewer channel diagnostics distinguish used, deviated, missing and foreign tracks",async()=>{
+ const {auditChannelAssignments}=await import("../src/drawio/channel-capacity.js");
+ const assignments=[{index:0,slot:{axis:"x" as const,lo:100,hi:200,track:112}},{index:1,slot:{axis:"x" as const,lo:100,hi:200,track:124}},{index:2,slot:{axis:"x" as const,lo:100,hi:200,track:136}}];
+ const r=auditChannelAssignments(assignments,[{id:"edge_1",points:[{x:122,y:0},{x:122,y:100}]},{id:"edge_2",points:[{x:122,y:120},{x:122,y:200}]},{id:"edge_4",points:[{x:134,y:0},{x:134,y:100}]}],{x:10,y:0},4);
+ assert.deepEqual(r,{stage:"viewer-cell-states",total:4,assigned:3,unassigned:1,used:1,deviated:1,missing:1,tracksUsedByOtherEdges:2});
+});

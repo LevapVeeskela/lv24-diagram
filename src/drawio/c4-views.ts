@@ -26,7 +26,7 @@ export function filterC4(model:C4Model,filter:ViewFilter){
   const parent=new Map((model.laneParents??[]).map(p=>[p.lane,p.parent]));
   const needed=new Set<string>();
   for(const n of nodes)for(let lane=n.lane;lane&&!needed.has(lane);lane=parent.get(lane))needed.add(lane);
-  const {lanes:_,laneParents:__,boundaryMetadata:___,...base}=model;
+  const {lanes:_,laneParents:__,boundaryMetadata:___,pageId:____,...base}=model;
   const view:C4Model={...base,title:model.title+" [filtered: "+filter+"]",nodes,edges,
     ...(model.lanes?{lanes:model.lanes.filter(l=>needed.has(l))}:{}),
     ...(model.boundaryMetadata?{boundaryMetadata:model.boundaryMetadata.filter(m=>needed.has(m.lane))}:{}),

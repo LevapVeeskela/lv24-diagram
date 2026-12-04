@@ -76,7 +76,7 @@ export function splitC4(model:C4Model,options:SplitOptions={}){
     const selected=[...part.edgeIndices].sort((a,b)=>a-b);
     selected.forEach(index=>{if(edgePage.has(index))throw new Error("split duplicated relationship");edgePage.set(index,page);});
     // Keep original metadata (including evidence and access) unchanged.
-    const {lanes:_,laneParents:__,boundaryMetadata:___,...base}=model;
+    const {lanes:_,laneParents:__,boundaryMetadata:___,pageId:____,...base}=model;
     const view:C4Model={...base,title:model.title+" — "+page+"/"+parts.length,detail:"compact",nodes:own,edges:selected.map(index=>model.edges[index]!),
       ...(own.every(n=>n.lane!==undefined)&&pageLanes.length?{lanes:pageLanes}:{}),...(laneParents.length?{laneParents}:{}),...(model.boundaryMetadata?{boundaryMetadata:model.boundaryMetadata.filter(m=>needed.has(m.lane))}:{})};
     return view;

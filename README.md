@@ -243,3 +243,7 @@ Use `c4 --reference-labels --registry registry.json` for short display-only rela
 Use `c4 --in target.json --previous baseline.drawio --out target.drawio` for audited single-page incremental native placement, unchanged-route geometry reuse and normal layout fallback. The baseline is read-only.
 
 Incremental layout also matches unique native document pages by kind/title, attempts bounded boundary growth, and reports route/boundary and semantic evolution metrics. MCP accepts `previousXml`. Ambiguous and navigation-dependent pages use normal layout.
+
+### Stable multi-volume updates and dense topology matrix (0.5.0)
+
+Assign unique persistent `pageId` values to views. Use `c4 --previous-list baselines.json` (JSON array of relative baseline filenames) or MCP `previousXmls` to match renamed/reordered pages across volumes. The target controls navigation and semantics; compatible independent branches can remain fixed after hierarchy changes. For dense topologies use `c4-adjacency --in model.json --out matrix.drawio --registry matrix.json --png matrix.png --svg matrix.svg` or MCP `diagram_c4_adjacency`. This is a separate audited directed matrix, not a C4 node-link monolith or permission decision; retain the registry. See docs/c4-quality.md for scope and limits.
