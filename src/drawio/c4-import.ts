@@ -55,8 +55,8 @@ function inferKind(style:Map<string,string>):C4Node["kind"]|undefined {
   });
   return candidates.length===1?candidates[0]:undefined;
 }
-interface Warning {page:number;cell?:string;severity:"inferred"|"loss";message:string}
-interface UnresolvedRelationship {
+export interface Warning {page:number;cell?:string;severity:"inferred"|"loss";message:string}
+export interface UnresolvedRelationship {
   page:number; sourceId:string; reason:"missing-terminal"|"unsupported-terminal"|"unclassified-connection"|"missing-id";
   sourceCell?:string; targetCell?:string; parentCell?:string;
   sourcePoint?:{x:number;y:number}; targetPoint?:{x:number;y:number};
@@ -289,7 +289,7 @@ export function importC4Drawio(xml:string,referenceProfile=false){
         ...(a.source?{sourceCell:a.source}:{}),...(a.target?{targetCell:a.target}:{}),...(a.parent?{parentCell:a.parent}:{}),
         ...(sourcePoint?{sourcePoint}:{}),...(targetPoint?{targetPoint}:{}),
         direction:style.get("endArrow")==="classicThin"?"explicit-arrow":"unspecified",
-        metadata:Object.fromEntries(Object.entries(c.attrs).filter(([key])=>Object.hasOwn(edgeFields,key)||["c4Access","c4Evidence","c4Restriction","c4Interaction"].includes(key)))});
+        metadata:Object.fromEntries(Object.entries(c.attrs).filter(([key])=>key.startsWith("c4")))});
     };
     for(const c of cells){
       if(c.cell.attrs.edge!=="1")continue;

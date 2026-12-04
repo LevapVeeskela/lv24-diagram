@@ -247,3 +247,7 @@ Incremental layout also matches unique native document pages by kind/title, atte
 ### Stable multi-volume updates and dense topology matrix (0.5.0)
 
 Assign unique persistent `pageId` values to views. Use `c4 --previous-list baselines.json` (JSON array of relative baseline filenames) or MCP `previousXmls` to match renamed/reordered pages across volumes. The target controls navigation and semantics; compatible independent branches can remain fixed after hierarchy changes. For dense topologies use `c4-adjacency --in model.json --out matrix.drawio --registry matrix.json --png matrix.png --svg matrix.svg` or MCP `diagram_c4_adjacency`. This is a separate audited directed matrix, not a C4 node-link monolith or permission decision; retain the registry. See docs/c4-quality.md for scope and limits.
+
+### Human review of unresolved source lines
+
+Run `lv24-diagram c4-review --in source.drawio --out queue.json` to create a source-hash-bound review queue. Apply explicit owner decisions using `--decisions decisions.json` and a separate output file. The original import warnings remain; no permissions are inferred. Keep proprietary queues and reviewed models local.

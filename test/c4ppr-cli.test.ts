@@ -412,3 +412,23 @@ test("MCP adjacency tool returns audited matrix and exact source registry",async
   }finally{await Promise.all([server.close(),client.close()]);}
  });
 });
+
+test("review CLI exports a hash-bound queue and rejects stale decisions without output",async()=>{
+ await withTempDir(async dir=>{
+  const xml='<mxGraphModel c4ViewKind="C2"><root><mxCell id="0"/><mxCell id="1" parent="0"/><object id="a" c4Kind="system" c4Name="A"><mxCell vertex="1" parent="1"/></object><object id="b" c4Kind="system" c4Name="B"><mxCell vertex="1" parent="1"/></object><mxCell id="free" edge="1" parent="1" source="a" style="endArrow=classicThin"/></root></mxGraphModel>';
+  const input=join(dir,"source.drawio"),queue=join(dir,"queue.json"),decisions=join(dir,"decisions.json"),out=join(dir,"review.json");
+  await writeFile(input,xml);
+  const q=await runCli(["c4-review","--in",input,"--out",queue]);assert.equal(q.code,0,q.stderr);
+  const r=JSON.parse(await readFile(queue,"utf8"));
+  assert.equal(r.items.length,1);assert.equal(r.originalImportComplete,false);
+  const manifest={...r.decisionTemplate,reviewer:"Test reviewer",decisions:[{page:1,sourceId:"free",disposition:"relationship",from:"a",to:"b",reason:"Confirmed by owner"}]};
+  await writeFile(decisions,JSON.stringify({...manifest,sourceSha256:"0".repeat(64)}));
+  const bad=await runCli(["c4-review","--in",input,"--out",out,"--decisions",decisions]);assert.equal(bad.code,2);assert.equal(existsSync(out),false);
+  await writeFile(decisions,"\uFEFF"+JSON.stringify(manifest));
+  const good=await runCli(["c4-review","--in",input,"--out",out,"--decisions",decisions]);assert.equal(good.code,0,good.stderr);
+  const reviewed=JSON.parse(await readFile(out,"utf8"));assert.equal(reviewed.remaining.length,0);
+  assert.equal(reviewed.originalImportComplete,false);assert.equal(reviewed.document.pages[0].edges[0].access,undefined);
+  const blocked=await runCli(["c4-review","--in",input,"--out",input]);assert.equal(blocked.code,2);
+  assert.equal(await readFile(input,"utf8"),xml);
+ });
+});
