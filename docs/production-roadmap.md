@@ -165,3 +165,9 @@ Remaining: exact direct boundary-endpoint representation without proxies, faithf
 - Remaining production gates: authorized live Confluence, human Desktop GUI/navigation acceptance, unresolved source lines, and dense classic node-link optimization. The 0.5.0 verified pagination and matrix fallback are unchanged.
 
 - Final validation: 207/207 tests, zero skips; installed package smoke including actual Mermaid/math rendering and fresh dependency audit passed. Dense DD diagnostic with 57 nodes / 108 links and native corporate budget 22 plus reference labels: 8 estimated candidates, all rejected (7 label placement, 1 routing), before viewport evaluation. No quality gates relaxed; retain audited pagination and matrix.
+
+## Acceptance review checkpoint (V27)
+
+- V26 merge eb2b514 CI passed. Added explicit source-hash-bound topology review queue and decision application, strict schema and immutable source protections. The original import is never certified by a review decision, and unresolved metadata must be corrected at source. Private source review: five unresolved lines (four missing terminal, one unclassified; two explicit-arrow, three unspecified); no owner decisions supplied or invented. The queue and acceptance handoff remain local.
+- No CONFLUENCE_TOKEN available in the current environment. Live wiki and human Desktop GUI/navigation acceptance still require authorized human participation. No publication to npm was requested. Prior 52-page strict render and 53-page Desktop CLI export results remain unchanged.
+`n- Local 212 tests passed with no skips, including CLI stale-hash, source-overwrite and BOM decisions regressions; installed package smoke and production audit passed. Four source lines are topology-reviewable, one requires source metadata correction.

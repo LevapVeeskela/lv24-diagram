@@ -15,6 +15,7 @@ import { DrawioClient } from "./drawio/client.js";
 import { c4Pages } from "./drawio/c4ppr.js";
 import {prepareAdjacencyMatrix} from "./drawio/adjacency-matrix.js";
 import { prepareC4Document } from "./drawio/c4-export.js";
+import {createImportReviewQueue,applyImportReview} from "./drawio/import-review.js";
 import { importC4Drawio } from "./drawio/c4-import.js";
 import { diffC4 } from "./drawio/c4-diff.js";
 import { withReferenceLabels,relationshipRegistry } from "./drawio/relationship-registry.js";
@@ -370,6 +371,19 @@ async function commandC4Import(args:CliArgs):Promise<number>{
     return imported.complete||flagBoolean(args,"allow-partial")?0:2;
   }catch(error){console.error("C4 import failed: "+errorMessage(error));return 2;}
 }
+async function commandC4Review(args:CliArgs):Promise<number>{
+  const input=flagString(args,"in"),out=flagString(args,"out"),review=flagString(args,"decisions");
+  if(!input||!out){console.error("usage: c4-review --in source.drawio --out review.json [--decisions decisions.json]");return 2;}
+  try{
+    distinctPaths([input,...(review?[review]:[])],[out]);
+    if(statSync(input).size>8*1024*1024||review&&statSync(review).size>1024*1024)throw new Error("review input exceeds size limit");
+    const imported=importC4Drawio(await readFile(input,"utf8"),true);
+    const result=review?applyImportReview(imported,JSON.parse((await readFile(review,"utf8")).replace(/^\uFEFF/,""))):createImportReviewQueue(imported);
+    await writeJson(out,result);
+    console.log(JSON.stringify({report:resolve(out),originalImportComplete:imported.complete,unresolved:imported.unresolvedRelationships.length,...("remaining" in result?{accepted:result.accepted.length,remaining:result.remaining.length}:{})}));
+    return 0;
+  }catch(e){console.error("C4 review failed: "+errorMessage(e));return 2;}
+}
 async function selectC4Page(path:string,pageFlag:string|undefined):Promise<C4Model>{
   const raw=JSON.parse((await readFile(resolve(path),"utf8")).replace(/^\uFEFF/,""));
   const model=c4DocumentSchema.parse(raw),pages=c4Pages(model);
@@ -677,6 +691,7 @@ function usage(): string {
     "  lv24-diagram scan [path] [--view]    scan a repository and print an architecture diagram",
     "  lv24-diagram c4 --in <model.json> --out <file.drawio> [--png <file.png>] [--svg <file.svg>] [--matrix <file.csv>] [--reference-labels] [--registry <file.json>] [--previous <native.drawio> | --previous-list <files.json>] [--title <title>]",
     "                                       render a JSON C4 model to a C4-PPR .drawio file",
+    "  lv24-diagram c4-review --in source.drawio --out review.json [--decisions decisions.json]",
     "  lv24-diagram c4-import --in <file.drawio> --out <report.json> [--model <model.json>] [--allow-partial] [--reference-profile]",
     "  lv24-diagram c4-diff --before <model.json> --after <model.json> --out <report.json> [--model <overlay.json>]",
     "  lv24-diagram c4-split --in <model.json> --out <report.json> [--page N] [--max-nodes N] [--max-edges N]",
@@ -710,6 +725,8 @@ async function main(): Promise<number> {
       return commandScan(args);
     case "c4":
       return commandC4(args);
+    case "c4-review":
+      return commandC4Review(args);
     case "c4-import":
       return commandC4Import(args);
     case "c4-diff":
