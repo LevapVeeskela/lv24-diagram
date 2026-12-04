@@ -9,7 +9,7 @@ The product front door is the [README](../README.md); agent rules are [AGENTS.md
 `lv24-diagram` is one local MCP server that replaces the usual three-tool glue (Mermaid renderer,
 database explorer, draw.io bridge) for architecture work. It:
 
-- renders and lints Mermaid with `mermaid-isomorphic` + Chromium;
+- renders and lints Mermaid with direct Mermaid + isolated Chromium;
 - builds ER diagrams from a **live** PostgreSQL catalog, never from migrations or memory;
 - scans a repository's compose, nginx, and package files into architecture views;
 - proxies a curated subset of a shared draw.io MCP server;
@@ -71,7 +71,7 @@ HTTP queue.
 | `src/cli.ts` | argument parsing, command dispatch, process exit code | every layer |
 | `src/mcp` | tool surface, input schemas, runtime wiring | mermaid, schema, arch, drawio, docs, brain, config, log |
 | `src/http` | routes, auth, validation, queue, PNG fit, OpenAPI, storage | mermaid, log |
-| `src/mermaid` | Mermaid parse, lint, render | node, mermaid-isomorphic, playwright |
+| `src/mermaid` | Mermaid parse, lint, render | node, mermaid, playwright |
 | `src/schema` | PostgreSQL catalog and ER generation | node, pg, mermaid types |
 | `src/arch` | compose/nginx/package scan and views | node, yaml |
 | `src/drawio` | MCP client for the shared editor | node, MCP SDK |
@@ -88,7 +88,7 @@ lets the same engine serve stdio, CLI `render`, and the HTTP service without a s
 
 1. The host starts `lv24-diagram mcp`; `loadConfig` discovers `diagram.config.json`.
 2. A tool call arrives over stdio. `registerTool` validates its Zod schema.
-3. `diagram_render` renders through `mermaid-isomorphic` + Chromium and returns a text summary plus
+3. `diagram_render` renders through direct Mermaid and isolated Chromium and returns a text summary plus
    an image block. All logs go to stderr; stdout carries protocol frames only.
 4. `diagram_lint` parses the graph and reports node count, depth, cycles, unlabeled edges, longest
    label, and sequence/ER budgets.

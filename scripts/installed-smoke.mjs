@@ -28,5 +28,13 @@ try{
  assert.match(readFileSync(join(install,"out.csv"),"utf8"),/observed/);
  const diff=JSON.parse(run([cli,"c4-import","--in","out.drawio","--out","import.json","--model","import-model.json"],install));
  assert.equal(diff.complete,true);
- console.log("Installed package smoke passed: hybrid worker, Draw.io assets, PNG, SVG, CSV and semantic import");
+ writeFileSync(join(install,"smoke.mmd"),'flowchart LR\n A["Alpha"] --> B["$$x^2$$"]');
+ const mermaid=JSON.parse(run([cli,"render","smoke.mmd"],install));
+ assert.ok(mermaid.width>0&&mermaid.height>0);
+ assert.match(readFileSync(join(install,"smoke.svg"),"utf8"),/Alpha/);
+ assert.match(readFileSync(join(install,"smoke.svg"),"utf8"),/katex/);
+ assert.equal(readFileSync(join(install,"smoke.png")).subarray(0,8).toString("hex"),"89504e470d0a1a0a");
+ const audit=JSON.parse(run([npm,"audit","--omit=dev","--audit-level=high","--json"],install));
+ assert.equal(audit.metadata.vulnerabilities.total,0);
+ console.log("Installed package smoke passed: Mermaid/math, hybrid worker, Draw.io assets, PNG, SVG, CSV, semantic import and dependency audit");
 }finally{rmSync(tmp,{recursive:true,force:true});}
