@@ -69,3 +69,7 @@ brain failure is reported but never blocks saving a diagram.
 - No diagram hosting, no cloud render, no external upload of internal schemas.
 - No automatic decision records in brain: decisions stay owner-accepted.
 - No draw.io reimplementation, no bundled editor.
+
+## V26 rendering update
+
+The historical mermaid-isomorphic adapter above was replaced by direct Mermaid 12 and KaTeX 0.18.2. Playwright uses a fresh context per request, only fulfills allowlisted dependency asset requests locally, disables service workers, applies CSP, checks exported SVG active/external references and enforces source/canvas/render limits. This removes the observed low-severity transitive audit chain, not a guarantee of absence of all vulnerabilities.

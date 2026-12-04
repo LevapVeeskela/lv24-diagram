@@ -8,7 +8,7 @@ One server instead of three (mermaid + dbhub + drawio), with the workflow glue t
 **Docs:** [Architecture](docs/ARCHITECTURE.md) · [Docs map](docs/README.md) · [Agent entry](AGENTS.md).
 
 ```text
-agent ──stdio──> lv24-diagram ──┬── mermaid-isomorphic + chromium   (SVG/PNG)
+agent ──stdio──> lv24-diagram ──┬── Mermaid 12 + isolated Chromium   (SVG/PNG)
                                 ├── pg (read-only catalog queries)  (tables/columns/FK → ER)
                                 ├── docker-compose + nginx + package.json (arch scan)
                                 ├── MCP client → 127.0.0.1:3214     (draw.io editor)

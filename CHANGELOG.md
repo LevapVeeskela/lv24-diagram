@@ -8,6 +8,11 @@ All notable changes to this project are documented here. Format: Keep a Changelo
 - Map known annotation and external-device artwork to safe native elements; retain source inventory and report graphical substitutions.
 - Audit rendered boundary terminals; preserve multiline XML metadata and verify multiline standalone SVG labels.
 
+## [0.5.1]
+
+- Replace Mermaid Isomorphic with direct Mermaid 12.4.1 and KaTeX 0.18.2, removing the observed three low-severity dependency audit findings.
+- Isolate Mermaid browser contexts, block external asset requests, sanitize SVG resource references and bound source/render/canvas size; add real-render and installed-package regressions.
+
 ## [0.5.0]
 
 ### Added
